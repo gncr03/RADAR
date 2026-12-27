@@ -110,11 +110,13 @@ import com.example.viewmodel.PhoneSyncActionState
 import com.example.viewmodel.PhoneSyncViewModel
 import com.example.viewmodel.SharedLocationsUiState
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import androidx.compose.runtime.key
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flowOf
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -129,16 +131,22 @@ fun CockpitApp(
     val pendingExternalShare by viewModel.pendingExternalShare.collectAsStateWithLifecycle()
     val incomingCloudLocation by viewModel.incomingCloudLocation.collectAsStateWithLifecycle()
 
-    val auth = remember { Firebase.auth }
-    val currentUser by auth.authStateFlow()
-        .collectAsStateWithLifecycle(initialValue = auth.currentUser)
+    val auth = remember {
+        if (FirebaseApp.getApps(context.applicationContext).isNotEmpty()) {
+            runCatching { Firebase.auth }.getOrNull()
+        } else {
+            null
+        }
+    }
+    val currentUser by (auth?.authStateFlow() ?: flowOf(null))
+        .collectAsStateWithLifecycle(initialValue = auth?.currentUser)
 
     var showPhoneSyncDialog by remember { mutableStateOf(false) }
     var dialogPrefilledLink by remember { mutableStateOf("") }
 
     // Silent Google One-Tap / authorized-account restore on startup
-    LaunchedEffect(Unit) {
-        if (auth.currentUser == null) {
+    LaunchedEffect(auth) {
+        if (auth != null && auth.currentUser == null) {
             attemptAutoSignIn(context)
         }
     }

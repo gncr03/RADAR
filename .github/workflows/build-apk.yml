@@ -61,6 +61,20 @@ jobs:
           CERT_SHA256=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey 2>/dev/null | awk -F': ' '/SHA256:/{print $2}' | head -n 1 || echo "unknown")
           echo "cert_sha256=${CERT_SHA256}" >> "$GITHUB_OUTPUT"
 
+      - name: Ensure google-services.json for Firebase/Google Sign-In
+        run: |
+          if [ ! -f app/google-services.json ]; then
+            if [ -n "${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}" ]; then
+              echo "${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}" | tr -d '\r\n ' | base64 --decode > app/google-services.json
+              echo "google-services.json restored from GOOGLE_SERVICES_JSON_BASE64 secret"
+            elif [ -n "${{ secrets.GOOGLE_SERVICES_JSON }}" ]; then
+              printf '%s' "${{ secrets.GOOGLE_SERVICES_JSON }}" > app/google-services.json
+              echo "google-services.json restored from GOOGLE_SERVICES_JSON secret"
+            else
+              echo "::warning::app/google-services.json bulunamadi. APK derlenir ancak Telefondan Araca Google Girisi icin GOOGLE_SERVICES_JSON_BASE64 secret veya app/google-services.json dosyasi gereklidir."
+            fi
+          fi
+
       - name: Make gradlew executable
         run: |
           if [ -f gradlew ]; then

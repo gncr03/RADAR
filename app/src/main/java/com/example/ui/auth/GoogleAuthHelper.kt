@@ -12,11 +12,11 @@ import androidx.credentials.GetCredentialResponse
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
-import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
@@ -32,10 +32,21 @@ tailrec fun Context?.findActivity(): Activity? = when (this) {
     else -> null
 }
 
+fun isFirebaseConfigured(context: Context): Boolean =
+    FirebaseApp.getApps(context.applicationContext).isNotEmpty() &&
+        resolveWebClientId(context) != null
+
+private fun resolveWebClientId(context: Context): String? {
+    val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+    if (resId == 0) return null
+    return runCatching { context.getString(resId).trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
+}
+
 suspend fun attemptAutoSignIn(context: Context): Boolean {
     val activity = context.findActivity() ?: return false
+    if (!isFirebaseConfigured(activity)) return false
+    val webClientId = resolveWebClientId(activity) ?: return false
     val credentialManager = CredentialManager.create(activity)
-    val webClientId = activity.getString(R.string.default_web_client_id)
 
     val option = GetGoogleIdOption.Builder()
         .setFilterByAuthorizedAccounts(true)
@@ -66,8 +77,16 @@ suspend fun attemptAutoSignIn(context: Context): Boolean {
 suspend fun signInWithGoogleInteractive(context: Context): Result<String> {
     val activity = context.findActivity()
         ?: return Result.failure(IllegalStateException("Ekran bağlamı bulunamadı."))
+    if (!isFirebaseConfigured(activity)) {
+        return Result.failure(
+            IllegalStateException(
+                "Bu derlemede Google giriş yapılandırması eksik. GitHub deposuna app/google-services.json dosyasını (veya GOOGLE_SERVICES_JSON_BASE64 secret) ekleyin."
+            )
+        )
+    }
+    val webClientId = resolveWebClientId(activity)
+        ?: return Result.failure(IllegalStateException("Google Web Client ID bulunamadı."))
     val credentialManager = CredentialManager.create(activity)
-    val webClientId = activity.getString(R.string.default_web_client_id)
 
     val signInOption = GetSignInWithGoogleOption.Builder(webClientId)
         .build()
@@ -105,7 +124,9 @@ suspend fun signInWithGoogleInteractive(context: Context): Result<String> {
 
 suspend fun signOutGoogle(context: Context) {
     withContext(NonCancellable) {
-        Firebase.auth.signOut()
+        if (FirebaseApp.getApps(context.applicationContext).isNotEmpty()) {
+            runCatching { Firebase.auth.signOut() }
+        }
         runCatching {
             CredentialManager.create(context.applicationContext)
                 .clearCredentialState(ClearCredentialStateRequest())
