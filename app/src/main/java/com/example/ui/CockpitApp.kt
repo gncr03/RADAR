@@ -174,11 +174,12 @@ fun CockpitApp(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+    Surface(
+        color = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground,
+        modifier = Modifier.fillMaxSize(),
     ) {
+    Box(modifier = Modifier.fillMaxSize()) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val isWideHeadUnit = maxWidth >= 700.dp
 
@@ -260,6 +261,7 @@ fun CockpitApp(
             onRunQuickCommand = { cmd -> viewModel.processVoiceCommand(cmd) },
             onDismiss = { viewModel.closeVoiceOverlay() },
         )
+    }
     }
 }
 

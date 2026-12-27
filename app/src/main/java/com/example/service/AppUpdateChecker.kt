@@ -19,6 +19,8 @@ import androidx.core.content.FileProvider
 import com.example.BuildConfig
 import com.example.R
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -62,6 +64,12 @@ object AppUpdateChecker {
     private const val APK_MIME = "application/vnd.android.package-archive"
     private const val MANIFEST_ASSET_NAME = "update-manifest.json"
     private const val MIN_VALID_APK_BYTES = 100_000L
+
+    private val downloadMutex = Mutex()
+    @Volatile
+    private var activeDownloadRunning: Boolean = false
+
+    fun isDownloadInProgress(): Boolean = activeDownloadRunning
 
     fun resolveEffectiveRepo(savedRepo: String): String {
         return savedRepo.trim().ifBlank { BuildConfig.GITHUB_REPO.trim() }
@@ -230,68 +238,89 @@ object AppUpdateChecker {
         release: ReleaseInfo,
         onProgress: (percent: Int, downloadedBytes: Long, totalBytes: Long) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
-        runCatching {
-            val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-            updatesDir.listFiles()?.forEach { runCatching { it.delete() } }
+        downloadMutex.withLock {
+            activeDownloadRunning = true
+            runCatching {
+                val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
+                val safeTag = release.tagName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                val targetFile = File(updatesDir, "velodrive-$safeTag.apk")
 
-            val safeTag = release.tagName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-            val targetFile = File(updatesDir, "velodrive-$safeTag.apk")
-            val tempFile = File(updatesDir, "velodrive-$safeTag.apk.part")
-
-            val conn = openFollowingRedirects(
-                startUrl = release.downloadUrl,
-                accept = "application/octet-stream, $APK_MIME, */*",
-                readTimeoutMs = 45_000,
-            )
-            try {
-                if (conn.responseCode !in 200..299) {
-                    error("APK indirilemedi (HTTP ${conn.responseCode}).")
+                // Reuse already-downloaded file if it passes full integrity + signature verification
+                if (targetFile.exists() &&
+                    verifyApkForUpgrade(context, targetFile, release.sha256) is ApkVerificationResult.Valid
+                ) {
+                    val size = targetFile.length()
+                    onProgress(100, size, size)
+                    return@runCatching targetFile
                 }
-                val serverTotal = conn.contentLengthLong.takeIf { it > 0L } ?: release.sizeBytes
-                var downloaded = 0L
-                var lastPct = -1
 
-                postDownloadProgressNotification(context, release.tagName, 0)
+                // Clean up stale APKs/partial files safely inside the mutex
+                updatesDir.listFiles()?.forEach { runCatching { it.delete() } }
 
-                conn.inputStream.use { input ->
-                    FileOutputStream(tempFile).use { output ->
-                        val buffer = ByteArray(32 * 1024)
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read <= 0) break
-                            output.write(buffer, 0, read)
-                            downloaded += read
-                            if (serverTotal > 0L) {
-                                val pct = ((downloaded * 100L) / serverTotal).toInt().coerceIn(0, 100)
-                                if (pct != lastPct && (pct % 4 == 0 || pct == 100)) {
-                                    lastPct = pct
-                                    onProgress(pct, downloaded, serverTotal)
-                                    postDownloadProgressNotification(context, release.tagName, pct)
+                val tempFile = File.createTempFile("ota_${safeTag}_", ".part", updatesDir)
+
+                val conn = openFollowingRedirects(
+                    startUrl = release.downloadUrl,
+                    accept = "application/octet-stream, $APK_MIME, */*",
+                    readTimeoutMs = 60_000,
+                )
+                try {
+                    if (conn.responseCode !in 200..299) {
+                        error("APK indirilemedi (HTTP ${conn.responseCode}).")
+                    }
+                    val serverTotal = conn.contentLengthLong.takeIf { it > 0L } ?: release.sizeBytes
+                    var downloaded = 0L
+                    var lastPct = -1
+
+                    postDownloadProgressNotification(context, release.tagName, 0)
+
+                    conn.inputStream.use { input ->
+                        FileOutputStream(tempFile).use { output ->
+                            val buffer = ByteArray(32 * 1024)
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read <= 0) break
+                                output.write(buffer, 0, read)
+                                downloaded += read
+                                if (serverTotal > 0L) {
+                                    val pct = ((downloaded * 100L) / serverTotal).toInt().coerceIn(0, 100)
+                                    if (pct != lastPct && (pct % 4 == 0 || pct == 100)) {
+                                        lastPct = pct
+                                        onProgress(pct, downloaded, serverTotal)
+                                        postDownloadProgressNotification(context, release.tagName, pct)
+                                    }
                                 }
                             }
+                            output.flush()
                         }
-                        output.flush()
                     }
+
+                    // Detect truncated download when Content-Length is known
+                    if (conn.contentLengthLong > 0L && downloaded < conn.contentLengthLong) {
+                        error("İndirme eksik tamamlandı (${formatBytes(downloaded)} / ${formatBytes(conn.contentLengthLong)}). Tekrar deneyin.")
+                    }
+                } finally {
+                    conn.disconnect()
+                    cancelProgressNotification(context)
                 }
-            } finally {
-                conn.disconnect()
-                cancelProgressNotification(context)
-            }
 
-            if (!tempFile.renameTo(targetFile)) {
-                tempFile.copyTo(targetFile, overwrite = true)
-                runCatching { tempFile.delete() }
-            }
+                if (!tempFile.renameTo(targetFile)) {
+                    tempFile.copyTo(targetFile, overwrite = true)
+                    runCatching { tempFile.delete() }
+                }
 
-            val verification = verifyApkForUpgrade(context, targetFile, release.sha256)
-            if (verification is ApkVerificationResult.Invalid) {
-                runCatching { targetFile.delete() }
-                error(verification.reason)
-            }
+                val verification = verifyApkForUpgrade(context, targetFile, release.sha256)
+                if (verification is ApkVerificationResult.Invalid) {
+                    runCatching { targetFile.delete() }
+                    error(verification.reason)
+                }
 
-            val finalSize = targetFile.length()
-            onProgress(100, finalSize, finalSize)
-            targetFile
+                val finalSize = targetFile.length()
+                onProgress(100, finalSize, finalSize)
+                targetFile
+            }.also {
+                activeDownloadRunning = false
+            }
         }
     }
 
@@ -353,7 +382,7 @@ object AppUpdateChecker {
             installedSigners.intersect(archiveSigners).isEmpty()
         ) {
             return ApkVerificationResult.Invalid(
-                "İmza anahtarı uyuşmuyor. GitHub Secrets içine DEBUG_KEYSTORE_BASE64 eklendiğinde kaldırmadan üzerine kurulur."
+                "Yüklü sürüm farklı bir geçici anahtarla imzalanmış. Sabit anahtarlı yeni derlemeyi bir kez temiz kurduktan sonra sonraki tüm OTA güncellemeleri kaldırmadan üzerine yüklenir."
             )
         }
 

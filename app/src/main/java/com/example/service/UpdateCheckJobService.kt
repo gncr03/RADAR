@@ -38,6 +38,7 @@ class UpdateCheckJobService : JobService() {
                 if (!release.isNewer) return@runCatching
 
                 if (release.isApkDirectAsset && settings.autoDownloadUpdates) {
+                    if (AppUpdateChecker.isDownloadInProgress()) return@runCatching
                     AppUpdateChecker.postUpdateAvailableNotification(applicationContext, release)
                     val dl = AppUpdateChecker.downloadApk(
                         context = applicationContext,

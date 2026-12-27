@@ -34,12 +34,18 @@ jobs:
         id: keystore
         run: |
           if [ -n "${{ secrets.DEBUG_KEYSTORE_BASE64 }}" ]; then
-            echo "${{ secrets.DEBUG_KEYSTORE_BASE64 }}" | base64 --decode > debug.keystore
+            echo "${{ secrets.DEBUG_KEYSTORE_BASE64 }}" | tr -d '\r\n ' | base64 --decode > debug.keystore
             echo "pinned=true" >> "$GITHUB_OUTPUT"
+            echo "source=secret" >> "$GITHUB_OUTPUT"
+          elif [ -f debug.keystore.base64 ]; then
+            tr -d '\r\n ' < debug.keystore.base64 | base64 --decode > debug.keystore
+            echo "pinned=true" >> "$GITHUB_OUTPUT"
+            echo "source=repo-base64" >> "$GITHUB_OUTPUT"
           elif [ -f debug.keystore ]; then
             echo "pinned=true" >> "$GITHUB_OUTPUT"
+            echo "source=repo-file" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::DEBUG_KEYSTORE_BASE64 tanimli degil! Gecici imza anahtari olusturuluyor. Uygulamayi kaldirmadan OTA uzerine yukleme icin DEBUG_KEYSTORE_BASE64 secret ekleyin."
+            echo "::warning::Sabit imza anahtari bulunamadi! Gecici anahtar olusturuluyor. Uygulamayi kaldirmadan OTA uzerine yukleme icin debug.keystore.base64 dosyasi veya DEBUG_KEYSTORE_BASE64 secret gereklidir."
             keytool -genkeypair -v \
               -keystore debug.keystore \
               -storepass android \
@@ -50,6 +56,7 @@ jobs:
               -validity 10000 \
               -dname "CN=VeloDrive,O=Android,C=TR"
             echo "pinned=false" >> "$GITHUB_OUTPUT"
+            echo "source=ephemeral" >> "$GITHUB_OUTPUT"
           fi
           CERT_SHA256=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey 2>/dev/null | awk -F': ' '/SHA256:/{print $2}' | head -n 1 || echo "unknown")
           echo "cert_sha256=${CERT_SHA256}" >> "$GITHUB_OUTPUT"

@@ -115,7 +115,11 @@ fun SettingsScreen(
         item { Spacer(modifier = Modifier.height(4.dp)) }
 
         item {
-            Text(text = "Kokpit Ayarları", style = MaterialTheme.typography.headlineMedium)
+            Text(
+                text = "Kokpit Ayarları",
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
         }
 
         // GitHub Actions Direct OTA Update Card
