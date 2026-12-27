@@ -83,6 +83,9 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
     private var lastOverspeedVoiceMs = 0L
     private var lastNextLimitAnnouncedKey: String? = null
     private val announcedRadarIds = mutableSetOf<String>()
+    private val announcedRadarUrgentIds = mutableSetOf<String>()
+    private val announcedManeuverKeys = mutableSetOf<String>()
+    private var dismissedBigAlertKey: String? = null
     private var userReportCounter = 1
     private var toastTimestampMs = 0L
     private var routeTotalMeters = 0f
@@ -168,6 +171,8 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
         var nextLimitDistM = prev.nextSpeedLimitDistanceM
         var nextLimitRoad = prev.nextSpeedLimitRoadName
         var maneuverText = prev.currentManeuverText
+        var maneuverType = prev.currentManeuverType
+        var maneuverModifier = prev.currentManeuverModifier
         var maneuverDistM = prev.maneuverDistanceM
         var isRightTurn = prev.isRightTurnNext
         var laneHint = prev.nextLaneHint
@@ -204,12 +209,19 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
                 currentRoadName = stepInfo.currentRoadName
                 currentLimit = stepInfo.currentLimit
                 maneuverText = stepInfo.maneuverText
+                maneuverType = stepInfo.maneuverType
+                maneuverModifier = stepInfo.maneuverModifier
                 maneuverDistM = stepInfo.maneuverDistM
                 isRightTurn = stepInfo.isRightTurn
                 laneHint = stepInfo.laneHint
                 nextLimit = stepInfo.nextLimit
                 nextLimitDistM = stepInfo.nextLimitDistM
                 nextLimitRoad = stepInfo.nextLimitRoadName
+
+                // Multi-stage Turkish turn-by-turn voice instructions (sağa dön / sola dön / kavşak)
+                if (prev.settings.voiceAlertsEnabled && !arrived) {
+                    maybeSpeakTurnInstruction(stepInfo)
+                }
 
                 if (nextLimit != null && nextLimitDistM != null && nextLimitDistM in 60..500) {
                     val key = "${nextLimitRoad}_$nextLimit"
@@ -221,7 +233,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
                             } else {
                                 "Yaklaşık $nextLimitDistM metre sonra hız sınırı $nextLimit kilometre."
                             }
-                            voiceManager.speak(spoken)
+                            voiceManager.speak(spoken, flush = false)
                         }
                     }
                 }
@@ -256,6 +268,8 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
                 nextSpeedLimitDistanceM = nextLimitDistM,
                 nextSpeedLimitRoadName = nextLimitRoad,
                 currentManeuverText = maneuverText,
+                currentManeuverType = maneuverType,
+                currentManeuverModifier = maneuverModifier,
                 maneuverDistanceM = maneuverDistM,
                 isRightTurnNext = isRightTurn,
                 nextLaneHint = laneHint,
@@ -410,6 +424,16 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
             nearest != null &&
             nearest.distanceMeters <= alertDistance
 
+        // Re-arm radars once driver moves far past them
+        upcoming.forEach { entry ->
+            if (entry.distanceMeters > alertDistance + 400) {
+                announcedRadarIds.remove(entry.radar.id)
+                announcedRadarUrgentIds.remove(entry.radar.id)
+            }
+        }
+
+        val isUrgentRadar = isApproachingRadar && nearest != null && nearest.distanceMeters <= 220
+
         val tolerance = state.settings.speedToleranceKmh
         val isOverspeed = speedKmh > (speedLimitKmh + tolerance) && speedKmh >= 10f
 
@@ -419,20 +443,44 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
             else -> AlertLevel.NORMAL
         }
 
+        val radarTypeText = nearest?.let { radarEdsDisplayTitle(it.radar.type) }.orEmpty()
         val bannerMsg = when (alertLevel) {
             AlertLevel.OVERSPEED ->
                 "Hız sınırı aşıldı! Mevcut limit $speedLimitKmh ${state.settings.speedUnit.label}."
             AlertLevel.APPROACHING_RADAR ->
-                nearest?.let { "${it.radar.type.label} · ${it.distanceMeters} m mesafede" }
+                nearest?.let { "$radarTypeText · ${it.distanceMeters} m mesafede (Limit ${it.radar.speedLimitKmh})" }
             AlertLevel.NORMAL -> null
         }
 
+        val activeAlertKey = when (alertLevel) {
+            AlertLevel.OVERSPEED -> "overspeed_$speedLimitKmh"
+            AlertLevel.APPROACHING_RADAR -> if (isUrgentRadar) {
+                "radar_urgent_${nearest?.radar?.id}"
+            } else {
+                "radar_far_${nearest?.radar?.id}"
+            }
+            AlertLevel.NORMAL -> null
+        }
+        if (activeAlertKey == null) {
+            dismissedBigAlertKey = null
+        }
+        val showBigOverlay = activeAlertKey != null && activeAlertKey != dismissedBigAlertKey
+
         if (isApproachingRadar && nearest != null) {
-            if (announcedRadarIds.add(nearest.radar.id)) {
-                val tr = Locale.forLanguageTag("tr")
+            val spokenType = radarEdsSpokenLabel(nearest.radar.type)
+            if (isUrgentRadar) {
+                if (announcedRadarUrgentIds.add(nearest.radar.id)) {
+                    announcedRadarIds.add(nearest.radar.id)
+                    triggerAlertFeedback(
+                        isUrgent = true,
+                        spoken = "Dikkat! $spokenType çok yaklaştı, ${nearest.distanceMeters} metre. Hız sınırı ${nearest.radar.speedLimitKmh} kilometre.",
+                        settings = state.settings,
+                    )
+                }
+            } else if (announcedRadarIds.add(nearest.radar.id)) {
                 triggerAlertFeedback(
                     isUrgent = false,
-                    spoken = "Dikkat, ${nearest.distanceMeters} metre ileride ${nearest.radar.type.label.lowercase(tr)}. Hız sınırı ${nearest.radar.speedLimitKmh}.",
+                    spoken = "Dikkat, ${nearest.distanceMeters} metre ileride $spokenType. Hız sınırı ${nearest.radar.speedLimitKmh} kilometre.",
                     settings = state.settings,
                 )
             }
@@ -442,7 +490,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
             lastOverspeedVoiceMs = nowMs
             triggerAlertFeedback(
                 isUrgent = true,
-                spoken = "Hız sınırını aştınız. Limit $speedLimitKmh kilometre.",
+                spoken = "Hız sınırını aştınız! Limit $speedLimitKmh kilometre, lütfen yavaşlayın.",
                 settings = state.settings,
             )
         }
@@ -453,14 +501,73 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
                 upcomingRadars = upcoming,
                 alertLevel = alertLevel,
                 alertBannerMessage = bannerMsg,
+                isBigRadarOverlayVisible = showBigOverlay,
+                activeRadarAlertTitle = if (isApproachingRadar) radarTypeText else null,
+                activeRadarLimitKmh = if (isApproachingRadar) nearest?.radar?.speedLimitKmh else null,
+                isUrgentRadarAlert = isUrgentRadar || isOverspeed,
             )
         }
     }
 
+    fun dismissBigRadarAlert() {
+        val state = _uiState.value
+        val activeKey = when (state.alertLevel) {
+            AlertLevel.OVERSPEED -> "overspeed_${state.speedLimitKmh}"
+            AlertLevel.APPROACHING_RADAR -> if (state.isUrgentRadarAlert) {
+                "radar_urgent_${state.nearestRadar?.radar?.id}"
+            } else {
+                "radar_far_${state.nearestRadar?.radar?.id}"
+            }
+            AlertLevel.NORMAL -> null
+        }
+        dismissedBigAlertKey = activeKey
+        _uiState.update { it.copy(isBigRadarOverlayVisible = false) }
+    }
+
+    private fun radarEdsDisplayTitle(type: RadarType): String = when (type) {
+        RadarType.FIXED_CAMERA -> "EDS / SABİT RADAR"
+        RadarType.AVERAGE_CORRIDOR -> "EDS / HIZ KORİDORU"
+        RadarType.RED_LIGHT -> "EDS / KIRMIZI IŞIK"
+        RadarType.MOBILE_RADAR -> "MOBİL RADAR"
+    }
+
+    private fun radarEdsSpokenLabel(type: RadarType): String = when (type) {
+        RadarType.FIXED_CAMERA -> "sabit E D S hız radarı"
+        RadarType.AVERAGE_CORRIDOR -> "E D S ortalama hız koridoru"
+        RadarType.RED_LIGHT -> "kırmızı ışık E D S kamerası"
+        RadarType.MOBILE_RADAR -> "mobil radar"
+    }
+
+    private fun maybeSpeakTurnInstruction(stepInfo: StepResolution) {
+        val stage = when {
+            stepInfo.maneuverDistM <= 65 -> "now"
+            stepInfo.maneuverDistM in 140..260 -> "near"
+            stepInfo.maneuverDistM in 420..620 -> "far"
+            else -> return
+        }
+        val key = "${stepInfo.stepIndex}_${stage}_${stepInfo.maneuverModifier}"
+        if (!announcedManeuverKeys.add(key)) return
+
+        val phrase = TurkeyGeoService.buildVoiceManeuverPhrase(
+            type = stepInfo.maneuverType,
+            modifier = stepInfo.maneuverModifier,
+            roadName = stepInfo.nextRoadName,
+            distanceMeters = stepInfo.maneuverDistM,
+            isImmediate = stage == "now",
+            includeStraightFallback = false,
+        ) ?: return
+
+        voiceManager.speak(phrase, flush = stage == "now")
+    }
+
     private data class StepResolution(
+        val stepIndex: Int,
         val currentRoadName: String,
+        val nextRoadName: String,
         val currentLimit: Int,
         val maneuverText: String,
+        val maneuverType: String,
+        val maneuverModifier: String,
         val maneuverDistM: Int,
         val isRightTurn: Boolean,
         val laneHint: Int,
@@ -477,16 +584,21 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
         val curIdx = steps.indexOfFirst { progressM >= it.startOffsetMeters && progressM <= it.endOffsetMeters }
             .takeIf { it >= 0 } ?: if (progressM > steps.last().endOffsetMeters) steps.lastIndex else 0
         val cur = steps[curIdx]
-        val nextTurn = steps.getOrNull(curIdx + 1) ?: cur
+        val nextIdx = (curIdx + 1).coerceAtMost(steps.lastIndex)
+        val nextTurn = steps[nextIdx]
         val distToTurn = (cur.endOffsetMeters - progressM).toInt().coerceAtLeast(10)
 
         val nextDifferent = steps.drop(curIdx + 1).firstOrNull { it.speedLimitKmh != cur.speedLimitKmh }
         val nextLimitDist = nextDifferent?.let { (it.startOffsetMeters - progressM).toInt().coerceAtLeast(10) }
 
         return StepResolution(
+            stepIndex = nextIdx,
             currentRoadName = cur.roadName,
+            nextRoadName = nextTurn.roadName,
             currentLimit = cur.speedLimitKmh,
             maneuverText = nextTurn.maneuverText,
+            maneuverType = nextTurn.maneuverType,
+            maneuverModifier = nextTurn.maneuverModifier,
             maneuverDistM = distToTurn,
             isRightTurn = nextTurn.isRightTurn,
             laneHint = nextTurn.laneHint,
@@ -499,7 +611,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
     private fun triggerAlertFeedback(isUrgent: Boolean, spoken: String, settings: CockpitSettings) {
         if (settings.soundAlertsEnabled) voiceManager.playRadarChime(isUrgent)
         if (settings.hapticAlertsEnabled) voiceManager.vibrateAlert(isUrgent)
-        if (settings.voiceAlertsEnabled) voiceManager.speak(spoken)
+        if (settings.voiceAlertsEnabled) voiceManager.speak(spoken, flush = true)
     }
 
     // --- Navigation & Shell Actions ---
@@ -546,6 +658,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
         routeJob?.cancel()
         routeTotalMeters = 0f
         lastNextLimitAnnouncedKey = null
+        announcedManeuverKeys.clear()
         _uiState.update {
             it.copy(
                 isNavigating = false,
@@ -558,6 +671,8 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
                 remainingDistanceKm = 0f,
                 etaMinutes = 0,
                 maneuverDistanceM = 0,
+                currentManeuverType = "",
+                currentManeuverModifier = "",
                 nextSpeedLimitKmh = null,
                 nextSpeedLimitDistanceM = null,
                 nextSpeedLimitRoadName = null,
@@ -785,6 +900,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
             )
             routeTotalMeters = (computed.distanceKm * 1000f).coerceAtLeast(100f)
             lastNextLimitAnnouncedKey = null
+            announcedManeuverKeys.clear()
 
             val updatedDest = destination.copy(
                 totalDistanceKm = computed.distanceKm,
@@ -797,6 +913,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
             )
 
             val firstStep = computed.steps.firstOrNull()
+            val nextTurnStep = computed.steps.getOrNull(1) ?: firstStep
             val nextDiffLimit = computed.steps.drop(1).firstOrNull {
                 it.speedLimitKmh != (firstStep?.speedLimitKmh ?: 50)
             }
@@ -832,8 +949,10 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
                     nextSpeedLimitDistanceM = nextDiffLimit?.startOffsetMeters?.toInt(),
                     nextSpeedLimitRoadName = nextDiffLimit?.roadName,
                     currentManeuverText = computed.nextManeuver,
+                    currentManeuverType = nextTurnStep?.maneuverType.orEmpty(),
+                    currentManeuverModifier = nextTurnStep?.maneuverModifier.orEmpty(),
                     isRightTurnNext = computed.isRightTurn,
-                    nextLaneHint = computed.steps.getOrNull(1)?.laneHint ?: 0,
+                    nextLaneHint = nextTurnStep?.laneHint ?: 0,
                     remainingDistanceKm = computed.distanceKm,
                     etaMinutes = computed.etaMinutes,
                     maneuverDistanceM = computed.maneuverDistanceM,
@@ -848,8 +967,20 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
                 val distLabel = TurkeyGeoService.formatDistance(computed.distanceKm.toDouble())
                 showToast("Rota hazır: ${updatedDest.name} ($distLabel · ${computed.etaMinutes} dk)")
                 if (_uiState.value.settings.voiceAlertsEnabled) {
+                    val firstPhrase = nextTurnStep?.let { step ->
+                        TurkeyGeoService.buildVoiceManeuverPhrase(
+                            type = step.maneuverType,
+                            modifier = step.maneuverModifier,
+                            roadName = step.roadName,
+                            distanceMeters = computed.maneuverDistanceM.coerceAtLeast(30),
+                            isImmediate = false,
+                            includeStraightFallback = true,
+                        )
+                    }.orEmpty()
+                    val radarNote = if (routeRadarCount > 0) " Güzergahta $routeRadarCount adet E D S radar noktası var." else ""
                     voiceManager.speak(
-                        "${updatedDest.name} için rota hazır. Mesafe $distLabel, tahmini süre ${computed.etaMinutes} dakika."
+                        "${updatedDest.name} için rota hazır. Mesafe $distLabel, tahmini süre ${computed.etaMinutes} dakika.$radarNote $firstPhrase",
+                        flush = true,
                     )
                 }
             }
@@ -1202,14 +1333,28 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
                 reportMobileRadar()
                 "Mobil radar konumunuza eklendi."
             }
-            cmd.contains("radar") -> {
+            cmd.contains("dönüş") || cmd.contains("donus") || cmd.contains("yönlendir") || cmd.contains("yonlendir") || cmd.contains("nereye dön") -> {
+                if (state.isNavigating) {
+                    TurkeyGeoService.buildVoiceManeuverPhrase(
+                        type = state.currentManeuverType,
+                        modifier = state.currentManeuverModifier,
+                        roadName = state.currentRoadName,
+                        distanceMeters = state.maneuverDistanceM.coerceAtLeast(10),
+                        isImmediate = state.maneuverDistanceM <= 65,
+                        includeStraightFallback = true,
+                    ) ?: "${state.maneuverDistanceM} metre sonra ${state.currentManeuverText}."
+                } else {
+                    "Aktif rota bulunmuyor. Gitmek istediğiniz adresi söyleyin."
+                }
+            }
+            cmd.contains("radar") || cmd.contains("eds") -> {
                 selectTab(CockpitTab.RADAR)
                 val nearest = state.nearestRadar
                 if (nearest != null) {
                     val dist = TurkeyGeoService.formatDistance(nearest.distanceMeters / 1000.0)
-                    "En yakın ${nearest.radar.type.label.lowercase(tr)} $dist mesafede. Limit ${nearest.radar.speedLimitKmh}."
+                    "En yakın ${radarEdsSpokenLabel(nearest.radar.type)} $dist mesafede. Hız sınırı ${nearest.radar.speedLimitKmh}."
                 } else {
-                    "Yakında kayıtlı radar bulunmuyor."
+                    "Yakında kayıtlı radar veya E D S bulunmuyor."
                 }
             }
             cmd.contains("hız sınırı") || cmd.contains("hiz siniri") || cmd.contains("limit") -> {

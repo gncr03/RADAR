@@ -14,6 +14,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -21,6 +23,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,17 +33,20 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.TurnLeft
 import androidx.compose.material.icons.rounded.TurnRight
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -434,7 +440,9 @@ fun RadarAlertBanner(
     modifier: Modifier = Modifier,
 ) {
     val palette = CockpitTheme.palette
-    val visible = state.alertLevel != AlertLevel.NORMAL && state.alertBannerMessage != null
+    val visible = state.alertLevel != AlertLevel.NORMAL &&
+        state.alertBannerMessage != null &&
+        !state.isBigRadarOverlayVisible
 
     AnimatedVisibility(
         visible = visible,
@@ -576,3 +584,299 @@ fun OverspeedEdgeGlow(
             ),
     )
 }
+
+/**
+ * Large, high-visibility automotive warning card shown prominently across
+ * the screen when approaching a Radar/EDS camera or exceeding the speed limit.
+ */
+@Composable
+fun BigRadarEdsOverlay(
+    state: CockpitUiState,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = CockpitTheme.palette
+    val visible = state.isBigRadarOverlayVisible && state.alertLevel != AlertLevel.NORMAL
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = scaleIn(initialScale = 0.88f) + fadeIn(),
+        exit = scaleOut(targetScale = 0.92f) + fadeOut(),
+        modifier = modifier,
+    ) {
+        val isOverspeed = state.alertLevel == AlertLevel.OVERSPEED
+        val isUrgent = isOverspeed || state.isUrgentRadarAlert
+        val accent = if (isUrgent) palette.alertAccent else palette.cautionAccent
+        val bgStart = if (isUrgent) Color(0xF5420B12) else Color(0xF53B2404)
+        val bgEnd = if (isUrgent) Color(0xF51A070B) else Color(0xF5191003)
+
+        val infinite = rememberInfiniteTransition(label = "big_radar_pulse")
+        val borderAlpha by infinite.animateFloat(
+            initialValue = 0.6f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(if (isUrgent) 320 else 560, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "big_radar_border",
+        )
+        val badgeScale by infinite.animateFloat(
+            initialValue = 1f,
+            targetValue = if (isUrgent) 1.09f else 1.04f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(if (isUrgent) 320 else 560, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "big_radar_badge_scale",
+        )
+
+        val nearest = state.nearestRadar
+        val distProgress = nearest?.let {
+            (1f - (it.distanceMeters.toFloat() / state.settings.radarAlertDistanceM.toFloat().coerceAtLeast(100f)))
+                .coerceIn(0.06f, 1f)
+        } ?: 1f
+        val limitToShow = if (isOverspeed) {
+            state.displaySpeedLimit
+        } else {
+            ((state.activeRadarLimitKmh ?: state.speedLimitKmh) * state.settings.speedUnit.factorFromKmh)
+                .toInt()
+                .coerceAtLeast(10)
+        }
+        val titleText = if (isOverspeed) {
+            "HIZ SINIRINI AŞTINIZ!"
+        } else {
+            state.activeRadarAlertTitle ?: "EDS / RADAR"
+        }
+        val subtitleText = if (isOverspeed) {
+            "Lütfen yavaşlayın · Limit $limitToShow ${state.settings.speedUnit.label}"
+        } else {
+            nearest?.radar?.title?.ifBlank { "Hız kontrol noktası yaklaşıyor" }
+                ?: "Hız kontrol noktası yaklaşıyor"
+        }
+
+        BoxWithConstraints(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+        ) {
+            val isWide = maxWidth >= 560.dp
+
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = Color.Transparent,
+                contentColor = Color.White,
+                border = BorderStroke(3.dp, accent.copy(alpha = borderAlpha)),
+                shadowElevation = 24.dp,
+                modifier = Modifier
+                    .widthIn(max = 860.dp)
+                    .fillMaxWidth()
+                    .background(
+                        brush = Brush.linearGradient(colors = listOf(bgStart, bgEnd)),
+                        shape = RoundedCornerShape(28.dp),
+                    )
+                    .testTag("big_radar_eds_overlay"),
+            ) {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    if (isWide) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(18.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 22.dp, end = 60.dp, top = 20.dp, bottom = 20.dp),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(80.dp)
+                                    .scale(badgeScale)
+                                    .clip(CircleShape)
+                                    .background(accent),
+                            ) {
+                                Icon(
+                                    imageVector = if (isOverspeed) Icons.Rounded.Warning else Icons.Rounded.CameraAlt,
+                                    contentDescription = titleText,
+                                    tint = if (isUrgent) Color.White else Color(0xFF1F1200),
+                                    modifier = Modifier.size(44.dp),
+                                )
+                            }
+
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(
+                                    text = titleText,
+                                    fontFamily = SpaceGroteskFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 30.sp,
+                                    lineHeight = 34.sp,
+                                    color = if (isUrgent) Color(0xFFFFD8DC) else Color(0xFFFFEAB5),
+                                    maxLines = 1,
+                                )
+                                Text(
+                                    text = subtitleText,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = Color.White.copy(alpha = 0.9f),
+                                    maxLines = 1,
+                                )
+                                if (!isOverspeed) {
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    LinearProgressIndicator(
+                                        progress = { distProgress },
+                                        color = accent,
+                                        trackColor = Color.White.copy(alpha = 0.2f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(10.dp)
+                                            .clip(CircleShape),
+                                    )
+                                }
+                            }
+
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = if (isOverspeed) "${state.displaySpeed}" else "${nearest?.distanceMeters ?: 0}",
+                                    fontFamily = SpaceGroteskFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 44.sp,
+                                    lineHeight = 44.sp,
+                                    color = Color.White,
+                                )
+                                Text(
+                                    text = if (isOverspeed) state.settings.speedUnit.label else "metre",
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                    color = accent,
+                                )
+                            }
+
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(76.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.alertAccent)
+                                    .padding(8.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White),
+                            ) {
+                                Text(
+                                    text = limitToShow.toString(),
+                                    fontFamily = SpaceGroteskFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 28.sp,
+                                    color = Color(0xFF0A0F18),
+                                )
+                            }
+                        }
+                    } else {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 22.dp),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(72.dp)
+                                    .scale(badgeScale)
+                                    .clip(CircleShape)
+                                    .background(accent),
+                            ) {
+                                Icon(
+                                    imageVector = if (isOverspeed) Icons.Rounded.Warning else Icons.Rounded.CameraAlt,
+                                    contentDescription = titleText,
+                                    tint = if (isUrgent) Color.White else Color(0xFF1F1200),
+                                    modifier = Modifier.size(40.dp),
+                                )
+                            }
+                            Text(
+                                text = titleText,
+                                fontFamily = SpaceGroteskFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 26.sp,
+                                color = if (isUrgent) Color(0xFFFFD8DC) else Color(0xFFFFEAB5),
+                            )
+                            Text(
+                                text = subtitleText,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = Color.White.copy(alpha = 0.9f),
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(22.dp),
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(
+                                        text = if (isOverspeed) "${state.displaySpeed}" else "${nearest?.distanceMeters ?: 0} m",
+                                        fontFamily = SpaceGroteskFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 40.sp,
+                                        color = Color.White,
+                                    )
+                                    Text(
+                                        text = if (isOverspeed) "ANLIK HIZ" else "MESAFE",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = accent,
+                                    )
+                                }
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(74.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.alertAccent)
+                                        .padding(8.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White),
+                                ) {
+                                    Text(
+                                        text = limitToShow.toString(),
+                                        fontFamily = SpaceGroteskFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 28.sp,
+                                        color = Color(0xFF0A0F18),
+                                    )
+                                }
+                            }
+                            if (!isOverspeed) {
+                                LinearProgressIndicator(
+                                    progress = { distProgress },
+                                    color = accent,
+                                    trackColor = Color.White.copy(alpha = 0.2f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(10.dp)
+                                        .clip(CircleShape),
+                                )
+                            }
+                        }
+                    }
+
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .size(48.dp)
+                            .testTag("dismiss_big_radar_overlay"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Büyük uyarıyı küçült",
+                            tint = Color.White.copy(alpha = 0.9f),
+                            modifier = Modifier.size(26.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+

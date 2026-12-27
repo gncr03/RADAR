@@ -52,6 +52,8 @@ data class RouteStep(
     val isRightTurn: Boolean,
     val laneHint: Int, // -1 left, 0 straight, 1 right
     val location: LatLon,
+    val maneuverType: String = "",
+    val maneuverModifier: String = "",
 )
 
 data class GeocodedPlace(
@@ -195,12 +197,18 @@ data class CockpitUiState(
     val headingDegrees: Float = 0f,
     val currentRoadName: String = "",
     val currentManeuverText: String = "Rotaya devam et",
+    val currentManeuverType: String = "",
+    val currentManeuverModifier: String = "",
     val nextLaneHint: Int = 0, // -1 left, 0 straight, 1 right
     val isRightTurnNext: Boolean = true,
     val alertLevel: AlertLevel = AlertLevel.NORMAL,
     val nearestRadar: UpcomingRadarUi? = null,
     val upcomingRadars: List<UpcomingRadarUi> = emptyList(),
     val alertBannerMessage: String? = null,
+    val isBigRadarOverlayVisible: Boolean = false,
+    val activeRadarAlertTitle: String? = null,
+    val activeRadarLimitKmh: Int? = null,
+    val isUrgentRadarAlert: Boolean = false,
     val isNavigating: Boolean = false,
     val activeDestination: NavigationDestination? = null,
     val routePolyline: List<LatLon> = emptyList(),

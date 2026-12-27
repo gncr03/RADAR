@@ -84,6 +84,7 @@ import com.example.model.GpsStatus
 import com.example.model.UpdateUiState
 import com.example.service.AppUpdateChecker
 import com.example.service.SpeedLocationManager
+import com.example.ui.components.BigRadarEdsOverlay
 import com.example.ui.components.VoiceCommandOverlay
 import com.example.ui.screens.CockpitHomeScreen
 import com.example.ui.screens.NavigationScreen
@@ -236,6 +237,19 @@ fun CockpitApp(
                 .windowInsetsPadding(WindowInsets.statusBars)
                 .padding(top = 56.dp, start = 14.dp, end = 14.dp),
         )
+
+        // Prominent Big Radar / EDS & Overspeed On-Screen Warning Overlay
+        if (!state.voiceOverlayVisible &&
+            (state.selectedTab == CockpitTab.COCKPIT || state.selectedTab == CockpitTab.NAVIGATION)
+        ) {
+            BigRadarEdsOverlay(
+                state = state,
+                onDismiss = { viewModel.dismissBigRadarAlert() },
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(bottom = 28.dp),
+            )
+        }
 
         // Hands-free Voice Command Overlay
         VoiceCommandOverlay(

@@ -194,6 +194,7 @@ object CockpitFixtures {
         "En yakın otopark",
         "En yakın hastane",
         "En yakın eczane",
+        "Sonraki dönüş",
         "Neredeyim",
         "Radar durumu",
         "Hız sınırı kaç",

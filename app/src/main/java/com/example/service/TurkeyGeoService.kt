@@ -525,6 +525,8 @@ object TurkeyGeoService {
                             isRightTurn = trInfo.second,
                             laneHint = trInfo.third,
                             location = loc,
+                            maneuverType = type,
+                            maneuverModifier = modifier,
                         )
                     )
                     runningOffset += stepDist
@@ -731,6 +733,54 @@ object TurkeyGeoService {
             modifier.contains("left") -> Triple("Sola dön", false, -1)
             modifier.contains("uturn") -> Triple("U dönüşü yap", false, -1)
             else -> Triple("Düz devam et", true, 0)
+        }
+    }
+
+    /**
+     * Generates natural Turkish turn-by-turn voice instructions for car navigation.
+     * Returns null for non-actionable plain straight segments during distance triggers.
+     */
+    fun buildVoiceManeuverPhrase(
+        type: String,
+        modifier: String,
+        roadName: String,
+        distanceMeters: Int,
+        isImmediate: Boolean,
+        includeStraightFallback: Boolean = false,
+    ): String? {
+        val action = when {
+            type == "arrive" -> "hedefe ulaşıyorsunuz"
+            type == "roundabout" || type == "rotary" -> "dönel kavşaktan çıkın"
+            modifier.contains("uturn") -> "U dönüşü yapın"
+            modifier.contains("sharp right") -> "keskin sağa dönün"
+            modifier.contains("sharp left") -> "keskin sola dönün"
+            modifier.contains("slight right") -> "hafif sağa yönelin"
+            modifier.contains("slight left") -> "hafif sola yönelin"
+            modifier.contains("right") -> "sağa dönün"
+            modifier.contains("left") -> "sola dönün"
+            includeStraightFallback -> "düz devam edin"
+            else -> return null
+        }
+
+        val cleanRoad = roadName.trim().takeIf {
+            it.isNotBlank() && !it.equals("Ana Yol", ignoreCase = true) && !it.equals("Mevcut Yol", ignoreCase = true)
+        }
+        val roundedDist = when {
+            distanceMeters >= 450 -> (distanceMeters / 50) * 50
+            distanceMeters >= 100 -> (distanceMeters / 20) * 20
+            else -> (distanceMeters / 10) * 10
+        }.coerceAtLeast(10)
+
+        return if (isImmediate) {
+            if (type == "arrive") "Hedefe ulaşıyorsunuz."
+            else "Şimdi $action."
+        } else {
+            val roadClause = if (cleanRoad != null && distanceMeters >= 160 && type != "arrive") {
+                " $cleanRoad yönüne."
+            } else {
+                ""
+            }
+            "$roundedDist metre sonra $action.$roadClause"
         }
     }
 

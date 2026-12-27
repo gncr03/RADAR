@@ -21,9 +21,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddAlert
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.EvStation
 import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.GpsFixed
 import androidx.compose.material.icons.rounded.GpsOff
 import androidx.compose.material.icons.rounded.Layers
@@ -35,9 +37,15 @@ import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Restaurant
+import androidx.compose.material.icons.rounded.RoundaboutRight
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.TurnLeft
 import androidx.compose.material.icons.rounded.TurnRight
+import androidx.compose.material.icons.rounded.TurnSharpLeft
+import androidx.compose.material.icons.rounded.TurnSharpRight
+import androidx.compose.material.icons.rounded.TurnSlightLeft
+import androidx.compose.material.icons.rounded.TurnSlightRight
+import androidx.compose.material.icons.rounded.UTurnLeft
 import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -133,8 +141,12 @@ fun CockpitHomeScreen(
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    imageVector = if (state.isRightTurnNext) Icons.Rounded.TurnRight
-                                    else Icons.Rounded.TurnLeft,
+                                    imageVector = maneuverIcon(
+                                        type = state.currentManeuverType,
+                                        modifier = state.currentManeuverModifier,
+                                        fallbackRight = state.isRightTurnNext,
+                                        text = state.currentManeuverText,
+                                    ),
                                     contentDescription = state.currentManeuverText,
                                     tint = MaterialTheme.colorScheme.onPrimary,
                                     modifier = Modifier.size(32.dp),
@@ -764,6 +776,26 @@ private fun LocationBadgeIcon(
             }
         }
     }
+}
+
+internal fun maneuverIcon(
+    type: String,
+    modifier: String,
+    fallbackRight: Boolean,
+    text: String,
+): ImageVector = when {
+    type == "arrive" -> Icons.Rounded.Flag
+    type == "roundabout" || type == "rotary" -> Icons.Rounded.RoundaboutRight
+    modifier.contains("uturn") -> Icons.Rounded.UTurnLeft
+    modifier.contains("sharp right") -> Icons.Rounded.TurnSharpRight
+    modifier.contains("sharp left") -> Icons.Rounded.TurnSharpLeft
+    modifier.contains("slight right") -> Icons.Rounded.TurnSlightRight
+    modifier.contains("slight left") -> Icons.Rounded.TurnSlightLeft
+    modifier.contains("right") -> Icons.Rounded.TurnRight
+    modifier.contains("left") -> Icons.Rounded.TurnLeft
+    text.contains("Düz", ignoreCase = true) || text.contains("ilerle", ignoreCase = true) -> Icons.Rounded.ArrowUpward
+    fallbackRight -> Icons.Rounded.TurnRight
+    else -> Icons.Rounded.TurnLeft
 }
 
 internal fun poiIcon(category: String): ImageVector = when (category) {
