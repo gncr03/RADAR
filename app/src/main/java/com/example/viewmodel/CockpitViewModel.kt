@@ -21,8 +21,11 @@ import com.example.model.RouteAlternative
 import com.example.model.RouteStep
 import com.example.model.SpeedUnit
 import com.example.model.ThemeMode
+import com.example.BuildConfig
+import com.example.model.UpdateUiState
 import com.example.model.UpcomingRadarUi
 import com.example.model.VoiceUiState
+import com.example.service.AppUpdateChecker
 import com.example.service.GpsReading
 import com.example.service.SpeedLocationManager
 import com.example.service.TurkeyGeoService
@@ -93,10 +96,16 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
     private var routeOriginLat = 41.0082
     private var routeOriginLon = 28.9784
 
+    private var didAutoCheckUpdates = false
+
     init {
         viewModelScope.launch {
             prefs.settingsFlow.collect { saved ->
                 _uiState.update { it.copy(settings = saved) }
+                if (!didAutoCheckUpdates && saved.autoCheckUpdates && saved.githubRepo.isNotBlank()) {
+                    didAutoCheckUpdates = true
+                    checkForUpdates(saved.githubRepo, silentIfUpToDate = true)
+                }
             }
         }
 
@@ -676,6 +685,67 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
 
     fun setSpeedUnit(unit: SpeedUnit) {
         updateSettings { it.copy(speedUnit = unit) }
+    }
+
+    // --- GitHub Release Update Checker (Creator Program-compliant) ---
+
+    fun checkForUpdates(
+        repoOverride: String? = null,
+        silentIfUpToDate: Boolean = false,
+    ) {
+        val repo = (repoOverride ?: _uiState.value.settings.githubRepo).trim()
+        if (repo.isBlank()) {
+            if (!silentIfUpToDate) {
+                _uiState.update {
+                    it.copy(
+                        updateState = UpdateUiState.Error(
+                            "Önce GitHub depo adını girin (ör. kullanici/velodrive)."
+                        )
+                    )
+                }
+            }
+            return
+        }
+        _uiState.update { it.copy(updateState = UpdateUiState.Checking) }
+        viewModelScope.launch {
+            val result = AppUpdateChecker.checkLatestRelease(repo)
+            result.onSuccess { release ->
+                if (release.isNewer) {
+                    _uiState.update {
+                        it.copy(
+                            updateState = UpdateUiState.Available(
+                                tagName = release.tagName,
+                                notes = release.notes,
+                                downloadUrl = release.downloadUrl,
+                            )
+                        )
+                    }
+                    AppUpdateChecker.postUpdateNotification(getApplication(), release)
+                    showToast("Yeni güncelleme hazır: ${release.tagName}")
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            updateState = UpdateUiState.UpToDate("v${BuildConfig.VERSION_NAME}")
+                        )
+                    }
+                    if (!silentIfUpToDate) {
+                        showToast("Uygulama güncel (v${BuildConfig.VERSION_NAME})")
+                    }
+                }
+            }.onFailure { err ->
+                if (!silentIfUpToDate) {
+                    _uiState.update {
+                        it.copy(
+                            updateState = UpdateUiState.Error(
+                                err.message ?: "Güncelleme kontrolü yapılamadı."
+                            )
+                        )
+                    }
+                } else {
+                    _uiState.update { it.copy(updateState = UpdateUiState.Idle) }
+                }
+            }
+        }
     }
 
     // --- Hands-Free Voice Command Actions ---

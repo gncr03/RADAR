@@ -28,6 +28,8 @@ class CockpitPreferences(private val context: Context) {
         val RADAR_DISTANCE = intPreferencesKey("radar_distance_m")
         val SPEED_TOLERANCE = intPreferencesKey("speed_tolerance_kmh")
         val CAMERA_MODE = stringPreferencesKey("camera_mode")
+        val GITHUB_REPO = stringPreferencesKey("github_repo")
+        val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
     }
 
     val settingsFlow: Flow<CockpitSettings> = context.cockpitDataStore.data
@@ -51,6 +53,8 @@ class CockpitPreferences(private val context: Context) {
                 cameraMode = runCatching {
                     CameraMode.valueOf(prefs[Keys.CAMERA_MODE] ?: CameraMode.PERSPECTIVE_3D.name)
                 }.getOrDefault(CameraMode.PERSPECTIVE_3D),
+                githubRepo = prefs[Keys.GITHUB_REPO] ?: "",
+                autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
             )
         }
 
@@ -64,6 +68,8 @@ class CockpitPreferences(private val context: Context) {
             prefs[Keys.RADAR_DISTANCE] = settings.radarAlertDistanceM
             prefs[Keys.SPEED_TOLERANCE] = settings.speedToleranceKmh
             prefs[Keys.CAMERA_MODE] = settings.cameraMode.name
+            prefs[Keys.GITHUB_REPO] = settings.githubRepo
+            prefs[Keys.AUTO_CHECK_UPDATES] = settings.autoCheckUpdates
         }
     }
 }

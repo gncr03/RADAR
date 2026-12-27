@@ -120,6 +120,18 @@ sealed interface VoiceUiState {
     data class Error(val message: String) : VoiceUiState
 }
 
+sealed interface UpdateUiState {
+    data object Idle : UpdateUiState
+    data object Checking : UpdateUiState
+    data class Available(
+        val tagName: String,
+        val notes: String,
+        val downloadUrl: String,
+    ) : UpdateUiState
+    data class UpToDate(val versionLabel: String) : UpdateUiState
+    data class Error(val message: String) : UpdateUiState
+}
+
 data class CockpitSettings(
     val themeMode: ThemeMode = ThemeMode.DARK,
     val speedUnit: SpeedUnit = SpeedUnit.KMH,
@@ -129,6 +141,8 @@ data class CockpitSettings(
     val radarAlertDistanceM: Int = 600,
     val speedToleranceKmh: Int = 5,
     val cameraMode: CameraMode = CameraMode.PERSPECTIVE_3D,
+    val githubRepo: String = "",
+    val autoCheckUpdates: Boolean = true,
 )
 
 data class UpcomingRadarUi(
@@ -185,6 +199,7 @@ data class CockpitUiState(
     val voiceState: VoiceUiState = VoiceUiState.Idle,
     val voiceRmsDb: Float = 0f,
     val lastToastMessage: String? = null,
+    val updateState: UpdateUiState = UpdateUiState.Idle,
     val settings: CockpitSettings = CockpitSettings(),
 ) {
     val displaySpeed: Int

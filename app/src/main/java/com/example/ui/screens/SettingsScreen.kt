@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -15,13 +16,31 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -29,12 +48,16 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.example.BuildConfig
 import com.example.model.CameraMode
 import com.example.model.CockpitSettings
 import com.example.model.CockpitUiState
 import com.example.model.DrivingMode
 import com.example.model.SpeedUnit
 import com.example.model.ThemeMode
+import com.example.model.UpdateUiState
+import com.example.service.AppUpdateChecker
+import com.example.ui.theme.CockpitTheme
 import com.example.ui.theme.JetBrainsMonoFamily
 
 @Composable
@@ -42,9 +65,35 @@ fun SettingsScreen(
     state: CockpitUiState,
     onSetDrivingMode: (DrivingMode) -> Unit,
     onUpdateSettings: ((CockpitSettings) -> CockpitSettings) -> Unit,
+    onCheckUpdates: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val palette = CockpitTheme.palette
+
+    var repoDraft by remember(state.settings.githubRepo) {
+        mutableStateOf(state.settings.githubRepo)
+    }
+
+    var hasNotifPermission by remember {
+        mutableStateOf(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS,
+                ) == PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+        )
+    }
+
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        hasNotifPermission = granted
+    }
+
     val locationLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
     ) { result ->
@@ -63,6 +112,175 @@ fun SettingsScreen(
 
         item {
             Text(text = "Kokpit Ayarları", style = MaterialTheme.typography.headlineMedium)
+        }
+
+        // GitHub APK Update Check & Notifications Card (Creator Program-compliant)
+        item {
+            SettingsCard(title = "Uygulama Güncellemeleri (GitHub)") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SystemUpdate,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = "Mevcut sürüm: v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})",
+                            fontFamily = JetBrainsMonoFamily,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                OutlinedTextField(
+                    value = repoDraft,
+                    onValueChange = { repoDraft = it },
+                    label = { Text("GitHub Depo (kullanici/proje)") },
+                    placeholder = { Text("ornek/velodrive") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("github_repo_input"),
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                SettingsToggleRow(
+                    label = "Açılışta güncellemeyi otomatik kontrol et",
+                    checked = state.settings.autoCheckUpdates,
+                    onCheckedChange = { checked ->
+                        onUpdateSettings { it.copy(autoCheckUpdates = checked) }
+                    },
+                )
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotifPermission) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = { notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("enable_update_notif_button"),
+                    ) {
+                        Icon(imageVector = Icons.Rounded.NotificationsActive, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Güncelleme Bildirimlerine İzin Ver")
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Button(
+                    onClick = {
+                        val trimmed = repoDraft.trim()
+                        onUpdateSettings { it.copy(githubRepo = trimmed) }
+                        onCheckUpdates(trimmed)
+                    },
+                    enabled = state.updateState !is UpdateUiState.Checking,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .testTag("check_updates_button"),
+                ) {
+                    if (state.updateState is UpdateUiState.Checking) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Kontrol ediliyor…")
+                    } else {
+                        Icon(imageVector = Icons.Rounded.Refresh, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Güncellemeyi Kontrol Et", fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                // Status Feedback & Compliant Browser Download Button
+                when (val us = state.updateState) {
+                    is UpdateUiState.Available -> {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = palette.safeContainer,
+                            border = BorderStroke(1.2.dp, palette.safeAccent),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Text(
+                                    text = "Yeni sürüm hazır: ${us.tagName}",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.safeAccent,
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = us.notes,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Button(
+                                    onClick = { AppUpdateChecker.openDownloadInBrowser(context, us.downloadUrl) },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = palette.safeAccent,
+                                    ),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(50.dp)
+                                        .testTag("download_update_button"),
+                                ) {
+                                    Icon(imageVector = Icons.Rounded.Download, contentDescription = null)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("APK İndir ve Üzerine Yükle", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                    is UpdateUiState.UpToDate -> {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = palette.safeAccent,
+                            )
+                            Text(
+                                text = "Uygulamanız güncel (${us.versionLabel}).",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.safeAccent,
+                            )
+                        }
+                    }
+                    is UpdateUiState.Error -> {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = us.message,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.alertAccent,
+                        )
+                    }
+                    else -> {}
+                }
+            }
         }
 
         // Driving Source: Simulation vs Real GPS
@@ -108,7 +326,6 @@ fun SettingsScreen(
             }
         }
 
-        // Theme Mode (Dark / Light / System)
         item {
             SettingsCard(title = "Görünüm Modu") {
                 SegmentedChoiceRow(
@@ -119,12 +336,11 @@ fun SettingsScreen(
             }
         }
 
-        // 3D Camera Mode
         item {
             SettingsCard(title = "Navigasyon Perspektifi") {
                 SegmentedChoiceRow(
                     options = listOf(
-                        CameraMode.PERSPECTIVE_3D to "3D Perspektif",
+                        CameraMode.PERSPECTIVE_3D to "Sygic 3D",
                         CameraMode.TOP_DOWN_2D to "2D Kuşbakışı",
                     ),
                     selected = state.settings.cameraMode,
@@ -133,7 +349,6 @@ fun SettingsScreen(
             }
         }
 
-        // Speed Unit
         item {
             SettingsCard(title = "Hız Birimi") {
                 SegmentedChoiceRow(
@@ -144,7 +359,6 @@ fun SettingsScreen(
             }
         }
 
-        // Radar Alert Distance
         item {
             SettingsCard(title = "Radar Uyarı Mesafesi") {
                 SegmentedChoiceRow(
@@ -155,7 +369,6 @@ fun SettingsScreen(
             }
         }
 
-        // Speed Tolerance
         item {
             SettingsCard(title = "Hız Limiti Toleransı") {
                 SegmentedChoiceRow(
@@ -166,7 +379,6 @@ fun SettingsScreen(
             }
         }
 
-        // Alert Channels
         item {
             SettingsCard(title = "Uyarı Kanalları") {
                 SettingsToggleRow(
@@ -270,7 +482,11 @@ private fun SettingsToggleRow(
             .fillMaxWidth()
             .height(52.dp),
     ) {
-        Text(text = label, style = MaterialTheme.typography.bodyLarge)
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.weight(1f),
+        )
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

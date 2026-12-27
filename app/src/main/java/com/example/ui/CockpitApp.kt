@@ -219,6 +219,7 @@ private fun CompactPhoneLayout(
                         state = state,
                         onSetDrivingMode = { viewModel.setDrivingMode(it) },
                         onUpdateSettings = { viewModel.updateSettings(it) },
+                        onCheckUpdates = { viewModel.checkForUpdates(it) },
                     )
                 }
             }
@@ -351,6 +352,7 @@ private fun WideHeadUnitLayout(
                             state = state,
                             onSetDrivingMode = { viewModel.setDrivingMode(it) },
                             onUpdateSettings = { viewModel.updateSettings(it) },
+                            onCheckUpdates = { viewModel.checkForUpdates(it) },
                         )
                     }
                 }
