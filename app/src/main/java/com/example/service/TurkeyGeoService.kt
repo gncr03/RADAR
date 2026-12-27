@@ -1,5 +1,6 @@
 package com.example.service
 
+import com.example.model.CurrentAddressInfo
 import com.example.model.GeocodedPlace
 import com.example.model.LatLon
 import com.example.model.RouteStep
@@ -30,10 +31,17 @@ data class ComputedRoute(
     val isLiveOsrm: Boolean,
 )
 
+data class PolylineProjection(
+    val progressMeters: Float,
+    val distanceFromRouteMeters: Float,
+    val closestIndex: Int,
+    val segmentBearing: Float,
+)
+
 /**
- * Real Turkey geocoding (OpenStreetMap Nominatim, countrycodes=tr) and driving
- * route calculation (OSRM) returning full road polyline + step-by-step streets
- * and Turkish road-class speed limits for advance next-road speed limit preview.
+ * Real Turkey geocoding (OpenStreetMap Nominatim, countrycodes=tr),
+ * reverse geocoding for standby location display, Google-style live autocomplete,
+ * real OSRM driving routes, and real GPS polyline projection.
  */
 object TurkeyGeoService {
 
@@ -49,22 +57,27 @@ object TurkeyGeoService {
         val lat: Double,
         val lon: Double,
         val keywords: List<String> = emptyList(),
+        val category: String = "city",
     )
 
     val turkeyOfflinePlaces: List<OfflinePlace> = listOf(
         OfflinePlace("Kadıköy", "İstanbul · Anadolu Yakası", 40.9904, 29.0291, listOf("kadikoy", "moda", "bagdat")),
-        OfflinePlace("Moda Sahil", "Kadıköy, İstanbul", 40.9803, 29.0252, listOf("ev", "home", "moda")),
-        OfflinePlace("Taksim Meydanı", "Beyoğlu, İstanbul", 41.0369, 28.9851, listOf("taksim", "beyoglu", "istiklal")),
+        OfflinePlace("Moda Sahil", "Kadıköy, İstanbul", 40.9803, 29.0252, listOf("ev", "home", "moda"), "place"),
+        OfflinePlace("Taksim Meydanı", "Beyoğlu, İstanbul", 41.0369, 28.9851, listOf("taksim", "beyoglu", "istiklal"), "place"),
         OfflinePlace("Beşiktaş", "İstanbul · Avrupa Yakası", 41.0422, 29.0067, listOf("besiktas", "ortakoy")),
-        OfflinePlace("Levent Finans Merkezi", "Beşiktaş, İstanbul", 41.0819, 29.0124, listOf("levent", "is", "work", "plaza")),
+        OfflinePlace("Levent Finans Merkezi", "Beşiktaş, İstanbul", 41.0819, 29.0124, listOf("levent", "is", "work", "plaza"), "place"),
         OfflinePlace("Üsküdar", "İstanbul · Anadolu Yakası", 41.0235, 29.0151, listOf("uskudar", "kiz kulesi")),
         OfflinePlace("Şişli", "İstanbul · Avrupa Yakası", 41.0605, 28.9877, listOf("sisli", "mecidiyekoy", "nisantasi")),
         OfflinePlace("Fatih / Sultanahmet", "Tarihi Yarımada, İstanbul", 41.0054, 28.9768, listOf("fatih", "sultanahmet", "ayasofya", "eminonu")),
         OfflinePlace("Bakırköy", "İstanbul · Avrupa Yakası", 40.9786, 28.8721, listOf("bakirkoy", "florya")),
         OfflinePlace("Ataşehir", "İstanbul · Finans Şehri", 40.9923, 29.1244, listOf("atasehir")),
         OfflinePlace("Sarıyer", "İstanbul · Boğaz Kuzeyi", 41.1670, 29.0504, listOf("sariyer", "maslak")),
-        OfflinePlace("İstanbul Havalimanı (IST)", "Arnavutköy, İstanbul", 41.2753, 28.7519, listOf("havalimani", "airport", "ist", "ucus")),
-        OfflinePlace("Sabiha Gökçen (SAW)", "Pendik, İstanbul", 40.8986, 29.3092, listOf("sabiha", "saw", "havalimani")),
+        OfflinePlace("Maltepe", "İstanbul · Anadolu Yakası", 40.9357, 29.1551, listOf("maltepe")),
+        OfflinePlace("Kartal", "İstanbul · Anadolu Yakası", 40.8884, 29.1856, listOf("kartal")),
+        OfflinePlace("Pendik", "İstanbul · Anadolu Yakası", 40.8794, 29.2581, listOf("pendik")),
+        OfflinePlace("Beylikdüzü", "İstanbul · Avrupa Yakası", 41.0015, 28.6419, listOf("beylikduzu")),
+        OfflinePlace("İstanbul Havalimanı (IST)", "Arnavutköy, İstanbul", 41.2753, 28.7519, listOf("havalimani", "airport", "ist", "ucus"), "airport"),
+        OfflinePlace("Sabiha Gökçen (SAW)", "Pendik, İstanbul", 40.8986, 29.3092, listOf("sabiha", "saw", "havalimani"), "airport"),
         OfflinePlace("Bursa", "Osmangazi, Bursa", 40.1885, 29.0610, listOf("bursa", "uludag", "osmangazi")),
         OfflinePlace("Kocaeli / İzmit", "Körfez Bağlantısı", 40.7654, 29.9408, listOf("kocaeli", "izmit", "gebze")),
         OfflinePlace("Edirne", "Selimiye Meydanı, Edirne", 41.6772, 26.5557, listOf("edirne", "trakya")),
@@ -73,16 +86,16 @@ object TurkeyGeoService {
         OfflinePlace("Çanakkale", "Merkez, Çanakkale", 40.1553, 26.4142, listOf("canakkale", "gelibolu")),
         OfflinePlace("Balıkesir", "Karesi, Balıkesir", 39.6484, 27.8826, listOf("balikesir", "edremit", "ayvalik")),
         OfflinePlace("Ankara / Kızılay", "Çankaya, Ankara", 39.9208, 32.8541, listOf("ankara", "kizilay", "cankaya", "baskent")),
-        OfflinePlace("Anıtkabir", "Çankaya, Ankara", 39.9250, 32.8369, listOf("anitkabir", "ankara")),
-        OfflinePlace("Esenboğa Havalimanı (ESB)", "Akyurt, Ankara", 40.1281, 32.9951, listOf("esenboga", "esb")),
+        OfflinePlace("Anıtkabir", "Çankaya, Ankara", 39.9250, 32.8369, listOf("anitkabir", "ankara"), "place"),
+        OfflinePlace("Esenboğa Havalimanı (ESB)", "Akyurt, Ankara", 40.1281, 32.9951, listOf("esenboga", "esb"), "airport"),
         OfflinePlace("Konya", "Selçuklu, Konya", 37.8746, 32.4932, listOf("konya", "mevlana")),
         OfflinePlace("Eskişehir", "Tepebaşı, Eskişehir", 39.7767, 30.5206, listOf("eskisehir", "odunpazari")),
         OfflinePlace("Kayseri", "Melikgazi, Kayseri", 38.7312, 35.4787, listOf("kayseri", "erciyes")),
-        OfflinePlace("Kapadokya / Göreme", "Nevşehir", 38.6431, 34.8289, listOf("kapadokya", "goreme", "nevsehir", "urgup")),
+        OfflinePlace("Kapadokya / Göreme", "Nevşehir", 38.6431, 34.8289, listOf("kapadokya", "goreme", "nevsehir", "urgup"), "place"),
         OfflinePlace("Sivas", "Merkez, Sivas", 39.7477, 37.0179, listOf("sivas")),
         OfflinePlace("İzmir / Konak", "Konak Meydanı, İzmir", 38.4192, 27.1287, listOf("izmir", "konak", "alsancak", "kordon")),
         OfflinePlace("Bornova", "İzmir", 38.4697, 27.2139, listOf("bornova")),
-        OfflinePlace("Adnan Menderes (ADB)", "Gaziemir, İzmir", 38.2924, 27.1570, listOf("adb", "adnan menderes")),
+        OfflinePlace("Adnan Menderes (ADB)", "Gaziemir, İzmir", 38.2924, 27.1570, listOf("adb", "adnan menderes"), "airport"),
         OfflinePlace("Çeşme", "İzmir · Ege Sahili", 38.3236, 26.3064, listOf("cesme", "alacati")),
         OfflinePlace("Bodrum", "Muğla · Bodrum Yarımadası", 37.0344, 27.4305, listOf("bodrum", "mugla")),
         OfflinePlace("Marmaris", "Muğla", 36.8550, 28.2742, listOf("marmaris")),
@@ -109,37 +122,201 @@ object TurkeyGeoService {
         OfflinePlace("Malatya", "Battalgazi, Malatya", 38.3552, 38.3095, listOf("malatya")),
     )
 
-    suspend fun searchNearestInTurkey(
+    /**
+     * Reverse geocodes the driver's real GPS coordinate to a readable Turkish
+     * street/neighborhood + district/city label for standby mode.
+     */
+    suspend fun reverseGeocode(
+        lat: Double,
+        lon: Double,
+    ): CurrentAddressInfo = withContext(Dispatchers.IO) {
+        val online = runCatching {
+            val urlStr = String.format(
+                Locale.US,
+                "https://nominatim.openstreetmap.org/reverse?lat=%.6f&lon=%.6f&format=jsonv2&addressdetails=1&accept-language=tr",
+                lat,
+                lon,
+            )
+            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", USER_AGENT)
+                setRequestProperty("Accept", "application/json")
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+            }
+            try {
+                if (conn.responseCode !in 200..299) return@runCatching null
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val json = JSONObject(body)
+                val addr = json.optJSONObject("address") ?: return@runCatching null
+
+                val road = addr.optString("road").ifBlank {
+                    addr.optString("pedestrian").ifBlank {
+                        addr.optString("highway")
+                    }
+                }
+                val neighbourhood = addr.optString("neighbourhood").ifBlank {
+                    addr.optString("quarter").ifBlank {
+                        addr.optString("suburb")
+                    }
+                }
+                val district = addr.optString("town").ifBlank {
+                    addr.optString("county").ifBlank {
+                        addr.optString("city_district").ifBlank {
+                            addr.optString("district")
+                        }
+                    }
+                }
+                val city = addr.optString("province").ifBlank {
+                    addr.optString("city").ifBlank {
+                        addr.optString("state")
+                    }
+                }
+                val title = listOf(road, neighbourhood)
+                    .firstOrNull { it.isNotBlank() }
+                    ?: district.ifBlank { city.ifBlank { json.optString("display_name").substringBefore(",") } }
+                val subtitle = listOf(
+                    if (title != neighbourhood && neighbourhood.isNotBlank()) neighbourhood else "",
+                    if (title != district && district.isNotBlank()) district else "",
+                    if (title != city && city.isNotBlank()) city else "",
+                )
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .joinToString(", ")
+                    .ifBlank { "Türkiye" }
+
+                CurrentAddressInfo(
+                    title = title.ifBlank { "Bilinmeyen Konum" },
+                    subtitle = subtitle,
+                    road = road,
+                    district = district,
+                    city = city,
+                    isOnline = true,
+                )
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
+
+        if (online != null) return@withContext online
+
+        // Offline fallback: nearest known Turkish city/district
+        val nearest = turkeyOfflinePlaces.minByOrNull { haversineKm(lat, lon, it.lat, it.lon) }
+        if (nearest != null) {
+            val dist = haversineKm(lat, lon, nearest.lat, nearest.lon)
+            val label = if (dist < 15.0) nearest.name else "${nearest.name} çevresi"
+            CurrentAddressInfo(
+                title = label,
+                subtitle = "${nearest.subtitle} · Çevrimdışı",
+                district = nearest.name,
+                city = nearest.subtitle.substringAfterLast(",").trim(),
+                isOnline = false,
+            )
+        } else {
+            CurrentAddressInfo(
+                title = "Konum Alındı",
+                subtitle = SpeedLocationManager.formatCoords(lat, lon),
+                isOnline = false,
+            )
+        }
+    }
+
+    /**
+     * Instant zero-latency offline suggestions as the driver types.
+     */
+    fun instantOfflineSuggestions(
         query: String,
         originLat: Double,
         originLon: Double,
+    ): List<GeocodedPlace> {
+        val norm = normalizeTr(query)
+        if (norm.isBlank()) return emptyList()
+        return turkeyOfflinePlaces
+            .filter { place ->
+                normalizeTr(place.name).contains(norm) ||
+                    normalizeTr(place.subtitle).contains(norm) ||
+                    place.keywords.any { kw -> kw.startsWith(norm) || (norm.length >= 3 && (norm.contains(kw) || kw.contains(norm))) }
+            }
+            .map { place ->
+                GeocodedPlace(
+                    id = "tr_${normalizeTr(place.name).replace(' ', '_')}",
+                    name = place.name,
+                    subtitle = place.subtitle,
+                    lat = place.lat,
+                    lon = place.lon,
+                    distanceKm = haversineKm(originLat, originLon, place.lat, place.lon),
+                    fromOnlineSearch = false,
+                    category = place.category,
+                )
+            }
+            .sortedWith(
+                compareBy<GeocodedPlace>(
+                    { !normalizeTr(it.name).startsWith(norm) },
+                    { it.distanceKm },
+                )
+            )
+            .take(5)
+    }
+
+    /**
+     * Google-style live autocomplete combining OpenStreetMap Nominatim results
+     * (prioritized near the driver's real GPS position) with local Turkey places.
+     */
+    suspend fun autocompleteInTurkey(
+        query: String,
+        originLat: Double,
+        originLon: Double,
+        boundedNearMe: Boolean = false,
     ): List<GeocodedPlace> = withContext(Dispatchers.IO) {
         val cleanQuery = query.trim()
         if (cleanQuery.isBlank()) return@withContext emptyList()
 
         val onlineResults = runCatching {
-            fetchNominatimTurkey(cleanQuery, originLat, originLon)
+            fetchNominatimTurkey(cleanQuery, originLat, originLon, boundedNearMe)
         }.getOrDefault(emptyList())
 
-        if (onlineResults.isNotEmpty()) {
-            return@withContext onlineResults.sortedBy { it.distanceKm }
+        val offlineResults = if (boundedNearMe) emptyList() else instantOfflineSuggestions(cleanQuery, originLat, originLon)
+
+        if (onlineResults.isEmpty()) {
+            return@withContext offlineResults
         }
-        searchOfflineTurkey(cleanQuery, originLat, originLon)
+
+        // Deduplicate by normalized name + close location
+        val merged = mutableListOf<GeocodedPlace>()
+        onlineResults.forEach { place -> merged.add(place) }
+        offlineResults.forEach { off ->
+            val exists = merged.any {
+                normalizeTr(it.name) == normalizeTr(off.name) ||
+                    haversineKm(it.lat, it.lon, off.lat, off.lon) < 1.2
+            }
+            if (!exists && merged.size < 8) merged.add(off)
+        }
+        merged.sortedBy { it.distanceKm }.take(8)
     }
+
+    suspend fun searchNearestInTurkey(
+        query: String,
+        originLat: Double,
+        originLon: Double,
+    ): List<GeocodedPlace> = autocompleteInTurkey(query, originLat, originLon, boundedNearMe = false)
 
     private fun fetchNominatimTurkey(
         query: String,
         originLat: Double,
         originLon: Double,
+        boundedNearMe: Boolean,
     ): List<GeocodedPlace> {
         val encoded = URLEncoder.encode(query, "UTF-8")
-        val left = String.format(Locale.US, "%.4f", originLon - 1.5)
-        val right = String.format(Locale.US, "%.4f", originLon + 1.5)
-        val top = String.format(Locale.US, "%.4f", originLat + 1.2)
-        val bottom = String.format(Locale.US, "%.4f", originLat - 1.2)
+        val spanLon = if (boundedNearMe) 0.30 else 1.2
+        val spanLat = if (boundedNearMe) 0.25 else 1.0
+        val left = String.format(Locale.US, "%.4f", originLon - spanLon)
+        val right = String.format(Locale.US, "%.4f", originLon + spanLon)
+        val top = String.format(Locale.US, "%.4f", originLat + spanLat)
+        val bottom = String.format(Locale.US, "%.4f", originLat - spanLat)
+        val boundedParam = if (boundedNearMe) 1 else 0
         val urlStr =
             "https://nominatim.openstreetmap.org/search?q=$encoded&format=jsonv2&addressdetails=1" +
-                "&limit=8&countrycodes=tr&accept-language=tr&viewbox=$left,$top,$right,$bottom&bounded=0"
+                "&limit=8&countrycodes=tr&accept-language=tr&viewbox=$left,$top,$right,$bottom&bounded=$boundedParam"
 
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
@@ -163,14 +340,19 @@ object TurkeyGeoService {
                 val shortName = obj.optString("name", "").ifBlank {
                     displayName.substringBefore(",").trim()
                 }
+                val osmCategory = obj.optString("category", "")
+                val osmType = obj.optString("type", "")
+                val mappedCategory = mapOsmCategory(osmCategory, osmType, shortName)
                 val address = obj.optJSONObject("address")
+                val road = address?.optString("road").orEmpty()
                 val district = address?.optString("suburb").orEmpty()
+                    .ifBlank { address?.optString("town").orEmpty() }
                     .ifBlank { address?.optString("district").orEmpty() }
                     .ifBlank { address?.optString("county").orEmpty() }
                 val city = address?.optString("city").orEmpty()
                     .ifBlank { address?.optString("province").orEmpty() }
                     .ifBlank { address?.optString("state").orEmpty() }
-                val subtitle = listOf(district, city)
+                val subtitle = listOf(road, district, city)
                     .filter { it.isNotBlank() && !it.equals(shortName, ignoreCase = true) }
                     .distinct()
                     .joinToString(", ")
@@ -181,11 +363,12 @@ object TurkeyGeoService {
                     GeocodedPlace(
                         id = "osm_${obj.optString("place_id", i.toString())}",
                         name = shortName,
-                        subtitle = subtitle.take(80),
+                        subtitle = subtitle.take(86),
                         lat = lat,
                         lon = lon,
                         distanceKm = distKm,
                         fromOnlineSearch = true,
+                        category = mappedCategory,
                     )
                 )
             }
@@ -195,79 +378,22 @@ object TurkeyGeoService {
         }
     }
 
-    private fun searchOfflineTurkey(
-        query: String,
-        originLat: Double,
-        originLon: Double,
-    ): List<GeocodedPlace> {
-        val norm = normalizeTr(query)
-
-        val poiMatch = when {
-            norm.contains("yakit") || norm.contains("benzin") || norm.contains("akaryakit") || norm.contains("petrol") ->
-                Triple("En Yakın Yakıt İstasyonu", "Akaryakıt · Türkiye Geneli", 0.014 to 0.018)
-            norm.contains("sarj") || norm.contains("ev") || norm.contains("elektrik") ->
-                Triple("En Yakın Hızlı Şarj (EV)", "180 kW DC İstasyon", -0.012 to 0.021)
-            norm.contains("hastane") || norm.contains("saglik") || norm.contains("acil") ->
-                Triple("En Yakın Hastane", "Acil Servis", 0.019 to -0.015)
-            norm.contains("eczane") ->
-                Triple("En Yakın Nöbetçi Eczane", "Sağlık Noktası", 0.008 to 0.010)
-            norm.contains("otopark") || norm.contains("park") ->
-                Triple("En Yakın Kapalı Otopark", "7/24 Güvenli Park", -0.007 to 0.009)
-            norm.contains("kafe") || norm.contains("kahve") || norm.contains("restoran") || norm.contains("yemek") ->
-                Triple("En Yakın Mola & Restoran", "Yakın Çevre", 0.011 to -0.008)
-            else -> null
+    private fun mapOsmCategory(category: String, type: String, name: String): String {
+        val t = type.lowercase(Locale.US)
+        val c = category.lowercase(Locale.US)
+        val n = normalizeTr(name)
+        return when {
+            t == "fuel" || n.contains("petrol") || n.contains("opet") || n.contains("shell") || n.contains("bp ") -> "fuel"
+            t == "charging_station" || n.contains("sarj") -> "charging"
+            t == "hospital" || t == "clinic" || n.contains("hastane") -> "hospital"
+            t == "pharmacy" || n.contains("eczane") -> "pharmacy"
+            t == "parking" || n.contains("otopark") -> "parking"
+            t == "restaurant" || t == "cafe" || t == "fast_food" || n.contains("restoran") || n.contains("kafe") -> "food"
+            c == "aeroway" || t == "aerodrome" || n.contains("havalimani") -> "airport"
+            c == "highway" || t == "residential" || t == "primary" || t == "secondary" -> "street"
+            t == "city" || t == "town" || t == "administrative" -> "city"
+            else -> "place"
         }
-
-        val matches = turkeyOfflinePlaces
-            .filter { place ->
-                normalizeTr(place.name).contains(norm) ||
-                    normalizeTr(place.subtitle).contains(norm) ||
-                    place.keywords.any { kw -> norm.contains(kw) || kw.contains(norm) }
-            }
-            .map { place ->
-                GeocodedPlace(
-                    id = "tr_${normalizeTr(place.name).replace(' ', '_')}",
-                    name = place.name,
-                    subtitle = place.subtitle,
-                    lat = place.lat,
-                    lon = place.lon,
-                    distanceKm = haversineKm(originLat, originLon, place.lat, place.lon),
-                    fromOnlineSearch = false,
-                )
-            }
-            .sortedBy { it.distanceKm }
-
-        if (poiMatch != null) {
-            val (title, sub, offset) = poiMatch
-            val pLat = originLat + offset.first
-            val pLon = originLon + offset.second
-            val poiPlace = GeocodedPlace(
-                id = "poi_${System.currentTimeMillis()}",
-                name = title,
-                subtitle = sub,
-                lat = pLat,
-                lon = pLon,
-                distanceKm = haversineKm(originLat, originLon, pLat, pLon),
-                fromOnlineSearch = false,
-            )
-            return listOf(poiPlace) + matches.take(4)
-        }
-
-        if (matches.isNotEmpty()) return matches.take(6)
-
-        val fallbackLat = originLat + 0.022
-        val fallbackLon = originLon + 0.026
-        return listOf(
-            GeocodedPlace(
-                id = "custom_${System.currentTimeMillis()}",
-                name = query.replaceFirstChar { it.uppercase(trLocale) },
-                subtitle = "Konumunuza en yakın eşleşme",
-                lat = fallbackLat,
-                lon = fallbackLon,
-                distanceKm = haversineKm(originLat, originLon, fallbackLat, fallbackLon),
-                fromOnlineSearch = false,
-            )
-        )
     }
 
     suspend fun calculateDrivingRoute(
@@ -283,61 +409,37 @@ object TurkeyGeoService {
 
         if (onlineRoute != null) return@withContext onlineRoute
 
-        // Smooth offline route fallback with realistic multi-segment speed limits
-        val directKm = haversineKm(originLat, originLon, destLat, destLon).coerceAtLeast(0.4)
-        val roadKm = (directKm * 1.26).toFloat()
+        // Offline fallback polyline when internet is unavailable
+        val directKm = haversineKm(originLat, originLon, destLat, destLon).coerceAtLeast(0.2)
+        val roadKm = (directKm * 1.24).toFloat()
         val totalM = roadKm * 1000f
         val avgKmh = if (roadKm > 80f) 96f else if (roadKm > 15f) 62f else 42f
-        val etaMin = ((roadKm / avgKmh) * 60f).toInt().coerceAtLeast(2)
+        val etaMin = ((roadKm / avgKmh) * 60f).toInt().coerceAtLeast(1)
 
-        val steps = 24
+        val steps = 20
         val poly = (0..steps).map { i ->
             val t = i.toDouble() / steps
-            val bend = sin(t * Math.PI) * (directKm * 0.0012).coerceAtMost(0.06)
             LatLon(
-                lat = originLat + (destLat - originLat) * t + bend,
-                lon = originLon + (destLon - originLon) * t - bend * 0.5,
+                lat = originLat + (destLat - originLat) * t,
+                lon = originLon + (destLon - originLon) * t,
             )
         }
 
-        val fallbackSteps = buildFallbackSteps(totalM, destName, poly)
+        val fallbackSteps = listOf(
+            RouteStep("Mevcut Yol", "Düz devam et", totalM * 0.45f, 0f, totalM * 0.45f, 50, false, 0, poly.first()),
+            RouteStep("$destName Yönü", "Hedefe ilerle", totalM * 0.55f, totalM * 0.45f, totalM, 50, false, 0, poly[poly.size / 2]),
+        )
         ComputedRoute(
             polyline = poly,
             steps = fallbackSteps,
             distanceKm = roadKm,
             etaMinutes = etaMin,
-            nextManeuver = fallbackSteps.getOrNull(1)?.maneuverText ?: "Düz devam et",
-            maneuverDistanceM = fallbackSteps.getOrNull(1)?.distanceMeters?.toInt() ?: 380,
-            nextStreet = fallbackSteps.getOrNull(1)?.roadName ?: "$destName Yönü",
-            isRightTurn = fallbackSteps.getOrNull(1)?.isRightTurn ?: true,
+            nextManeuver = "Hedefe ilerle",
+            maneuverDistanceM = (totalM * 0.45f).toInt(),
+            nextStreet = destName,
+            isRightTurn = true,
             isLiveOsrm = false,
         )
-    }
-
-    private fun buildFallbackSteps(
-        totalM: Float,
-        destName: String,
-        poly: List<LatLon>,
-    ): List<RouteStep> {
-        val mid = poly[poly.size / 2]
-        val end = poly.last()
-        return if (totalM > 15000f) {
-            listOf(
-                RouteStep("Şehir Çıkış Bulvarı", "Düz devam et", 1800f, 0f, 1800f, 70, false, 0, poly.first()),
-                RouteStep("Çevreyolu Bağlantısı", "Sağa bağlan", 4200f, 1800f, 6000f, 90, true, 1, poly[poly.size / 4]),
-                RouteStep("Otoyol Ana Koridor", "Otoyoldan devam et", totalM - 8500f, 6000f, totalM - 2500f, 120, false, 0, mid),
-                RouteStep("$destName Giriş Yolu", "Sağa çık", 2500f, totalM - 2500f, totalM, 50, true, 1, end),
-            )
-        } else {
-            val s1 = (totalM * 0.28f).coerceAtLeast(350f)
-            val s2 = (totalM * 0.44f).coerceAtLeast(500f)
-            val s3 = (totalM - s1 - s2).coerceAtLeast(300f)
-            listOf(
-                RouteStep("Boğaziçi Bulvarı", "Düz devam et", s1, 0f, s1, 70, false, 0, poly.first()),
-                RouteStep("Sahil Yolu / Bağlantı", "Sağa dön", s2, s1, s1 + s2, 90, true, 1, mid),
-                RouteStep("$destName Caddesi", "Hedefe ilerle", s3, s1 + s2, s1 + s2 + s3, 50, false, 0, end),
-            )
-        }
     }
 
     private fun fetchOsrmRoute(
@@ -375,9 +477,8 @@ object TurkeyGeoService {
                 val pt = coords.getJSONArray(i)
                 rawPoly.add(LatLon(lat = pt.getDouble(1), lon = pt.getDouble(0)))
             }
-            // Downsample huge cross-country polylines for silky-smooth rendering
-            val poly = if (rawPoly.size > 380) {
-                val stride = (rawPoly.size / 300).coerceAtLeast(2)
+            val poly = if (rawPoly.size > 400) {
+                val stride = (rawPoly.size / 320).coerceAtLeast(2)
                 rawPoly.filterIndexed { idx, _ -> idx % stride == 0 || idx == rawPoly.lastIndex }
             } else {
                 rawPoly
@@ -390,7 +491,7 @@ object TurkeyGeoService {
             if (stepsArr != null) {
                 for (i in 0 until stepsArr.length()) {
                     val step = stepsArr.getJSONObject(i)
-                    val stepDist = step.optDouble("distance", 0.0).toFloat().coerceAtLeast(25f)
+                    val stepDist = step.optDouble("distance", 0.0).toFloat().coerceAtLeast(20f)
                     val stepDur = step.optDouble("duration", 0.0).toFloat().coerceAtLeast(1f)
                     val ref = step.optString("ref", "").trim()
                     val nameRaw = step.optString("name", "").trim()
@@ -437,8 +538,8 @@ object TurkeyGeoService {
                 distanceKm = distKm,
                 etaMinutes = etaMin,
                 nextManeuver = firstNext?.maneuverText ?: "Düz devam et",
-                maneuverDistanceM = firstNext?.distanceMeters?.toInt() ?: 320,
-                nextStreet = firstNext?.roadName ?: "$destName Yönü",
+                maneuverDistanceM = firstNext?.distanceMeters?.toInt() ?: 0,
+                nextStreet = firstNext?.roadName ?: destName,
                 isRightTurn = firstNext?.isRightTurn ?: true,
                 isLiveOsrm = true,
             )
@@ -448,8 +549,83 @@ object TurkeyGeoService {
     }
 
     /**
-     * Infers realistic Turkish road speed limit from road name/ref code and OSRM travel speed.
+     * Projects a real GPS coordinate onto the active route polyline so progress,
+     * remaining distance, active step, and off-route detection reflect real driving.
      */
+    fun projectOntoPolyline(
+        polyline: List<LatLon>,
+        lat: Double,
+        lon: Double,
+    ): PolylineProjection {
+        if (polyline.size < 2) {
+            return PolylineProjection(0f, 0f, 0, 0f)
+        }
+        var cumulativeMeters = 0f
+        var bestProgress = 0f
+        var bestDist = Double.MAX_VALUE
+        var bestIdx = 0
+        var bestBearing = 0f
+
+        for (i in 0 until polyline.lastIndex) {
+            val p1 = polyline[i]
+            val p2 = polyline[i + 1]
+            val segLen = (haversineKm(p1.lat, p1.lon, p2.lat, p2.lon) * 1000.0).coerceAtLeast(0.5)
+
+            // Local equirectangular projection for fast accurate meter snapping
+            val cosLat = cos(Math.toRadians(lat))
+            val dx = (p2.lon - p1.lon) * cosLat
+            val dy = p2.lat - p1.lat
+            val px = (lon - p1.lon) * cosLat
+            val py = lat - p1.lat
+            val denom = dx * dx + dy * dy
+            val t = if (denom > 1e-12) ((px * dx + py * dy) / denom).coerceIn(0.0, 1.0) else 0.0
+
+            val projLat = p1.lat + (p2.lat - p1.lat) * t
+            val projLon = p1.lon + (p2.lon - p1.lon) * t
+            val distM = haversineKm(lat, lon, projLat, projLon) * 1000.0
+
+            if (distM < bestDist) {
+                bestDist = distM
+                bestProgress = cumulativeMeters + (segLen * t).toFloat()
+                bestIdx = i
+                bestBearing = bearingDegrees(p1, p2)
+            }
+            cumulativeMeters += segLen.toFloat()
+        }
+        return PolylineProjection(
+            progressMeters = bestProgress,
+            distanceFromRouteMeters = bestDist.toFloat(),
+            closestIndex = bestIdx,
+            segmentBearing = bestBearing,
+        )
+    }
+
+    /**
+     * Offsets a real coordinate by distance and heading (used to mark mobile radar ahead on road).
+     */
+    fun offsetCoordinate(
+        lat: Double,
+        lon: Double,
+        bearingDeg: Float,
+        distanceMeters: Double,
+    ): LatLon {
+        val r = 6371000.0
+        val d = distanceMeters / r
+        val brng = Math.toRadians(bearingDeg.toDouble())
+        val lat1 = Math.toRadians(lat)
+        val lon1 = Math.toRadians(lon)
+        val lat2 = asin(sin(lat1) * cos(d) + cos(lat1) * sin(d) * cos(brng))
+        val lon2 = lon1 + atan2(sin(brng) * sin(d) * cos(lat1), cos(d) - sin(lat1) * sin(lat2))
+        return LatLon(Math.toDegrees(lat2), Math.toDegrees(lon2))
+    }
+
+    fun compassDirection(bearingDeg: Float): String {
+        val dirs = listOf("K", "KD", "D", "GD", "G", "GB", "B", "KB")
+        val normalized = ((bearingDeg % 360f) + 360f) % 360f
+        val idx = (((normalized + 22.5f) / 45f).toInt()) % 8
+        return dirs[idx]
+    }
+
     private fun inferTurkeySpeedLimit(
         roadName: String,
         ref: String,
@@ -500,33 +676,16 @@ object TurkeyGeoService {
         return ((Math.toDegrees(atan2(y, x)) + 360.0) % 360.0).toFloat()
     }
 
-    fun interpolateAlongPolyline(
-        polyline: List<LatLon>,
-        distanceMeters: Float,
-    ): Pair<LatLon, Float> {
-        if (polyline.isEmpty()) return LatLon(41.0082, 28.9784) to 0f
-        if (polyline.size == 1) return polyline.first() to 0f
-
-        var remaining = distanceMeters.coerceAtLeast(0f).toDouble()
-        for (i in 0 until polyline.lastIndex) {
-            val p1 = polyline[i]
-            val p2 = polyline[i + 1]
-            val segM = (haversineKm(p1.lat, p1.lon, p2.lat, p2.lon) * 1000.0).coerceAtLeast(0.5)
-            if (remaining <= segM) {
-                val t = (remaining / segM).coerceIn(0.0, 1.0)
-                val pos = LatLon(
-                    lat = p1.lat + (p2.lat - p1.lat) * t,
-                    lon = p1.lon + (p2.lon - p1.lon) * t,
-                )
-                return pos to bearingDegrees(p1, p2)
-            }
-            remaining -= segM
+    fun formatDistance(distanceKm: Double): String {
+        return if (distanceKm < 1.0) {
+            val meters = (distanceKm * 1000.0).toInt().coerceAtLeast(10)
+            "$meters m"
+        } else {
+            String.format(Locale.US, "%.1f km", distanceKm)
         }
-        val prev = polyline[polyline.lastIndex - 1]
-        return polyline.last() to bearingDegrees(prev, polyline.last())
     }
 
-    private fun normalizeTr(text: String): String {
+    fun normalizeTr(text: String): String {
         return text.lowercase(trLocale)
             .replace('ı', 'i')
             .replace('ğ', 'g')

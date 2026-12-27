@@ -29,14 +29,19 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Directions
+import androidx.compose.material.icons.rounded.Flight
+import androidx.compose.material.icons.rounded.LocationCity
+import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.MyLocation
-import androidx.compose.material.icons.rounded.Place
+import androidx.compose.material.icons.rounded.NorthWest
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Signpost
 import androidx.compose.material.icons.rounded.TurnLeft
 import androidx.compose.material.icons.rounded.TurnRight
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -45,24 +50,26 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.CockpitFixtures
 import com.example.model.CockpitUiState
 import com.example.model.GeocodedPlace
 import com.example.model.NavigationDestination
+import com.example.service.TurkeyGeoService
 import com.example.ui.components.TurkeyMapView
 import com.example.ui.theme.CockpitTheme
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -72,11 +79,13 @@ import java.util.Locale
 @Composable
 fun NavigationScreen(
     state: CockpitUiState,
+    onSearchQueryChanged: (String) -> Unit,
     onSearchAndRouteNearest: (String) -> Unit,
+    onQuickPoiSearch: (String, String) -> Unit,
     onSelectGeocodedPlace: (GeocodedPlace) -> Unit,
     onClearSearchResults: () -> Unit,
     onSelectDestination: (NavigationDestination) -> Unit,
-    onSelectRoute: (String) -> Unit,
+    onStopNavigation: () -> Unit,
     onFocusTurkey: () -> Unit,
     onRecenterVehicle: () -> Unit,
     onGoToCockpit3D: () -> Unit,
@@ -85,10 +94,9 @@ fun NavigationScreen(
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val palette = CockpitTheme.palette
-    var searchQuery by remember { mutableStateOf("") }
 
     fun submitSearch() {
-        val q = searchQuery.trim()
+        val q = state.searchQuery.trim()
         if (q.isNotBlank()) {
             focusManager.clearFocus()
             onSearchAndRouteNearest(q)
@@ -103,7 +111,7 @@ fun NavigationScreen(
             modifier = Modifier.fillMaxSize(),
         )
 
-        // 2. Top Search Bar + Quick Turkey Chips + Ranked Nearest Results Dropdown
+        // 2. Top Google-Style Autocomplete Search Bar + Quick POI Chips + Live Suggestions Dropdown
         Column(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
@@ -123,11 +131,11 @@ fun NavigationScreen(
                     modifier = Modifier.padding(start = 4.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
                 ) {
                     OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
+                        value = state.searchQuery,
+                        onValueChange = onSearchQueryChanged,
                         placeholder = {
                             Text(
-                                text = "Türkiye'de adres veya yer ara…",
+                                text = "Adres, cadde, ilçe veya mekan ara…",
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -148,10 +156,10 @@ fun NavigationScreen(
                             }
                         },
                         trailingIcon = {
-                            if (searchQuery.isNotBlank() || state.searchResults.isNotEmpty()) {
+                            if (state.searchQuery.isNotBlank() || state.searchResults.isNotEmpty()) {
                                 IconButton(
                                     onClick = {
-                                        searchQuery = ""
+                                        focusManager.clearFocus()
                                         onClearSearchResults()
                                     },
                                     modifier = Modifier.size(48.dp),
@@ -164,8 +172,8 @@ fun NavigationScreen(
                             }
                         },
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = androidx.compose.ui.graphics.Color.Transparent,
-                            unfocusedBorderColor = androidx.compose.ui.graphics.Color.Transparent,
+                            focusedBorderColor = Color.Transparent,
+                            unfocusedBorderColor = Color.Transparent,
                         ),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { submitSearch() }),
@@ -194,7 +202,7 @@ fun NavigationScreen(
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = "Bul",
+                                text = "Git",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onPrimary,
@@ -204,103 +212,82 @@ fun NavigationScreen(
                 }
             }
 
-            // Quick Turkey Cities & Nearby Chips
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+            // Google-Style Live Autocomplete Dropdown (appears as you type!)
+            AnimatedVisibility(
+                visible = state.searchResults.isNotEmpty() ||
+                    (state.searchQuery.trim().length >= 2 && state.searchStatusMessage != null),
             ) {
-                CockpitFixtures.destinations.forEach { dest ->
-                    val selected = state.activeDestination?.id == dest.id
-                    Surface(
-                        shape = CircleShape,
-                        color = if (selected) MaterialTheme.colorScheme.primary
-                        else palette.glassSurface,
-                        border = BorderStroke(
-                            1.dp,
-                            if (selected) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
-                        ),
-                        shadowElevation = 6.dp,
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("quick_dest_${dest.id}")
-                            .clickable { onSelectDestination(dest) },
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.padding(horizontal = 14.dp),
-                        ) {
-                            Text(
-                                text = dest.name,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) MaterialTheme.colorScheme.onPrimary
-                                else MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Ranked Nearest Location Results Card
-            AnimatedVisibility(visible = state.searchResults.isNotEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(22.dp),
                     color = palette.glassSurface,
-                    border = BorderStroke(1.2.dp, palette.safeAccent.copy(alpha = 0.7f)),
-                    shadowElevation = 14.dp,
-                    modifier = Modifier.fillMaxWidth(),
+                    border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+                    shadowElevation = 16.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("nav_autocomplete_dropdown"),
                 ) {
-                    Column(modifier = Modifier.padding(10.dp)) {
+                    Column(modifier = Modifier.padding(vertical = 6.dp)) {
                         state.searchStatusMessage?.let { status ->
                             Text(
                                 text = status,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = palette.safeAccent,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
                             )
                         }
-                        LazyColumn(
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.heightIn(max = 200.dp),
-                        ) {
-                            itemsIndexed(state.searchResults, key = { _, p -> p.id }) { idx, place ->
-                                val isNearest = idx == 0
-                                Surface(
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = if (isNearest) palette.safeContainer.copy(alpha = 0.85f)
-                                    else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    border = if (isNearest) BorderStroke(1.dp, palette.safeAccent) else null,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("search_result_$idx")
-                                        .clickable {
-                                            focusManager.clearFocus()
-                                            onSelectGeocodedPlace(place)
-                                        },
-                                ) {
+                        if (state.searchResults.isNotEmpty()) {
+                            LazyColumn(
+                                modifier = Modifier.heightIn(max = 280.dp),
+                            ) {
+                                itemsIndexed(state.searchResults, key = { _, p -> p.id }) { idx, place ->
+                                    val isNearest = idx == 0
+                                    if (idx > 0) {
+                                        HorizontalDivider(
+                                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.18f),
+                                            modifier = Modifier.padding(start = 56.dp, end = 14.dp),
+                                        )
+                                    }
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                focusManager.clearFocus()
+                                                onSelectGeocodedPlace(place)
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                                            .testTag("search_result_$idx"),
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Place,
-                                            contentDescription = null,
-                                            tint = if (isNearest) palette.safeAccent else MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(24.dp),
-                                        )
-                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = if (isNearest) palette.safeContainer
+                                            else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            modifier = Modifier.size(40.dp),
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = placeCategoryIcon(place.category),
+                                                    contentDescription = null,
+                                                    tint = if (isNearest) palette.safeAccent
+                                                    else MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.width(12.dp))
                                         Column(modifier = Modifier.weight(1f)) {
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                             ) {
                                                 Text(
-                                                    text = place.name,
+                                                    text = highlightMatch(
+                                                        text = place.name,
+                                                        query = state.searchQuery.trim(),
+                                                        highlightColor = MaterialTheme.colorScheme.primary,
+                                                    ),
                                                     style = MaterialTheme.typography.titleSmall,
-                                                    fontWeight = FontWeight.Bold,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
@@ -315,22 +302,107 @@ fun NavigationScreen(
                                             }
                                             Text(
                                                 text = place.subtitle,
-                                                style = MaterialTheme.typography.bodyMedium,
+                                                style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                         }
                                         Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = String.format(Locale.US, "%.1f km", place.distanceKm),
-                                            fontFamily = JetBrainsMonoFamily,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (isNearest) palette.safeAccent else MaterialTheme.colorScheme.primary,
-                                        )
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            Text(
+                                                text = TurkeyGeoService.formatDistance(place.distanceKm),
+                                                fontFamily = JetBrainsMonoFamily,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (isNearest) palette.safeAccent
+                                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            Icon(
+                                                imageVector = Icons.Rounded.NorthWest,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                        }
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Quick Nearby Category Chips (Fuel, Parking, Hospital, Pharmacy, EV, Restaurant)
+            AnimatedVisibility(visible = state.searchResults.isEmpty()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                ) {
+                    CockpitFixtures.quickPoiCategories.forEach { poi ->
+                        Surface(
+                            shape = CircleShape,
+                            color = palette.glassSurface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
+                            shadowElevation = 6.dp,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("map_poi_${poi.id}")
+                                .clickable {
+                                    focusManager.clearFocus()
+                                    onQuickPoiSearch(poi.query, poi.label)
+                                },
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(horizontal = 13.dp),
+                            ) {
+                                Icon(
+                                    imageVector = poiIcon(poi.category),
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = poi.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                    }
+
+                    CockpitFixtures.destinations.forEach { dest ->
+                        val selected = state.isNavigating && state.activeDestination?.id == dest.id
+                        Surface(
+                            shape = CircleShape,
+                            color = if (selected) MaterialTheme.colorScheme.primary
+                            else palette.glassSurface,
+                            border = BorderStroke(
+                                1.dp,
+                                if (selected) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
+                            ),
+                            shadowElevation = 6.dp,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("quick_dest_${dest.id}")
+                                .clickable { onSelectDestination(dest) },
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                            ) {
+                                Text(
+                                    text = dest.name,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimary
+                                    else MaterialTheme.colorScheme.onSurface,
+                                )
                             }
                         }
                     }
@@ -385,8 +457,9 @@ fun NavigationScreen(
             }
         }
 
-        // 4. Bottom Docked Active Route & Alternatives Card
-        state.activeDestination?.let { dest ->
+        // 4. Bottom Card: Active Route Summary OR Standby Current Location Summary
+        if (state.isNavigating && state.activeDestination != null) {
+            val dest = state.activeDestination
             Surface(
                 shape = RoundedCornerShape(26.dp),
                 color = palette.glassSurface,
@@ -435,7 +508,8 @@ fun NavigationScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = "${state.maneuverDistanceM} m · ${dest.nextManeuver} (${dest.nextStreet})",
+                                text = if (state.isCalculatingRoute) "Gerçek rota hesaplanıyor…"
+                                else "${TurkeyGeoService.formatDistance(state.maneuverDistanceM / 1000.0)} · ${state.currentManeuverText}",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -461,50 +535,8 @@ fun NavigationScreen(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    // Route Alternatives Strip
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        state.routeAlternatives.forEach { route ->
-                            val selected = route.id == state.selectedRouteId
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (selected) MaterialTheme.colorScheme.primaryContainer
-                                else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                border = if (selected) BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary) else null,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("route_alt_${route.id}")
-                                    .clickable { onSelectRoute(route.id) },
-                            ) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center,
-                                ) {
-                                    Text(
-                                        text = "${route.label} · ${route.durationMin} dk",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (selected) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                    )
-                                    Text(
-                                        text = "${route.radarCount} radar",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (route.radarCount <= 1) palette.safeAccent else palette.cautionAccent,
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Button(
@@ -516,6 +548,27 @@ fun NavigationScreen(
                                 .testTag("nav_start_3d_button"),
                         ) {
                             Text("3D Sürüşe Geç", fontWeight = FontWeight.Bold)
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(1.dp, palette.alertAccent.copy(alpha = 0.6f)),
+                            modifier = Modifier
+                                .height(50.dp)
+                                .testTag("nav_stop_route_button")
+                                .clickable(onClick = onStopNavigation),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                            ) {
+                                Text(
+                                    text = "Durdur",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.alertAccent,
+                                )
+                            }
                         }
                         Surface(
                             shape = RoundedCornerShape(16.dp),
@@ -534,23 +587,94 @@ fun NavigationScreen(
                                     runCatching { context.startActivity(intent) }
                                 },
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 14.dp),
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 12.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                    contentDescription = "Haritada aç",
+                                    contentDescription = "Dış haritada aç",
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(20.dp),
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Dış Harita", style = MaterialTheme.typography.labelLarge)
                             }
                         }
                     }
                 }
             }
+        } else {
+            // Standby Location Footer on Map Tab
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = palette.glassSurface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+                shadowElevation = 12.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.LocationOn,
+                        contentDescription = null,
+                        tint = palette.safeAccent,
+                        modifier = Modifier.size(24.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = state.currentAddress.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${state.currentAddress.subtitle} · ${state.gpsCoordinates}",
+                            fontFamily = JetBrainsMonoFamily,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
         }
+    }
+}
+
+private fun placeCategoryIcon(category: String): ImageVector = when (category) {
+    "fuel", "hospital", "pharmacy", "parking", "charging", "food" -> poiIcon(category)
+    "airport" -> Icons.Rounded.Flight
+    "street" -> Icons.Rounded.Signpost
+    "city" -> Icons.Rounded.LocationCity
+    else -> Icons.Rounded.LocationOn
+}
+
+private fun highlightMatch(
+    text: String,
+    query: String,
+    highlightColor: Color,
+) = buildAnnotatedString {
+    if (query.isBlank()) {
+        withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(text) }
+        return@buildAnnotatedString
+    }
+    val lowerText = text.lowercase(Locale.forLanguageTag("tr"))
+    val lowerQuery = query.lowercase(Locale.forLanguageTag("tr"))
+    val start = lowerText.indexOf(lowerQuery)
+    if (start < 0) {
+        withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(text) }
+    } else {
+        append(text.substring(0, start))
+        withStyle(SpanStyle(color = highlightColor, fontWeight = FontWeight.Bold)) {
+            append(text.substring(start, (start + query.length).coerceAtMost(text.length)))
+        }
+        append(text.substring((start + query.length).coerceAtMost(text.length)))
     }
 }

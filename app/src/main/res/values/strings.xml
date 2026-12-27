@@ -2,23 +2,25 @@
     <string name="app_name">VeloDrive</string>
 
     <!-- Navigation Tabs -->
-    <string name="tab_cockpit">Kokpit</string>
+    <string name="tab_cockpit">Sürüş 3D</string>
     <string name="tab_navigation">Harita</string>
     <string name="tab_radar">Radar</string>
     <string name="tab_settings">Ayarlar</string>
 
-    <!-- Driving Modes -->
-    <string name="mode_simulation">SİMÜLASYON</string>
-    <string name="mode_live_gps">CANLI GPS</string>
+    <!-- GPS Status -->
+    <string name="mode_live_gps">GPS AKTİF</string>
     <string name="mode_gps_searching">GPS ARANIYOR</string>
+    <string name="mode_gps_permission">İZİN GEREKLİ</string>
+    <string name="mode_gps_off">GPS KAPALI</string>
 
     <!-- HUD & Warnings -->
     <string name="speed_limit_label">LİMİT</string>
     <string name="radar_approaching">Radar Yaklaşıyor</string>
     <string name="overspeed_warning">Hız Sınırı Aşıldı!</string>
     <string name="report_radar">Radar Bildir</string>
-    <string name="radar_reported_msg">Mobil radar bildirildi ve rotaya eklendi.</string>
-    <string name="safety_sim_notice">Güvenli Demo Sürüş Modu</string>
+    <string name="radar_reported_msg">Mobil radar konumunuza eklendi.</string>
+    <string name="standby_location_title">Bulunduğunuz Yer</string>
+    <string name="standby_where_to">Nereye gitmek istersiniz?</string>
 
     <!-- Voice Commands -->
     <string name="voice_assistant_title">Sesli Komut</string>
@@ -29,9 +31,9 @@
     <string name="voice_not_available">Bu cihazda ses tanıma servisi kullanılamıyor. Hızlı komutları kullanabilirsiniz.</string>
 
     <!-- Turkey Map & Navigation -->
-    <string name="nav_search_hint">Türkiye\'de adres, yer veya ilçe ara…</string>
+    <string name="nav_search_hint">Adres, cadde, ilçe veya mekan ara…</string>
     <string name="nav_quick_destinations">Hızlı Hedefler</string>
-    <string name="nav_open_external">Haritada Aç</string>
+    <string name="nav_open_external">Dış Harita</string>
     <string name="nav_camera_3d">3D</string>
     <string name="nav_camera_2d">2D</string>
     <string name="nav_nearest_found">En yakın konum bulundu</string>
@@ -40,11 +42,10 @@
     <!-- Content Descriptions -->
     <string name="cd_voice_command">Sesli komut başlat</string>
     <string name="cd_theme_toggle">Koyu ve açık tema değiştir</string>
-    <string name="cd_speed_up">Simülasyon hızını artır</string>
-    <string name="cd_speed_down">Simülasyon hızını azalt</string>
     <string name="cd_close">Kapat</string>
     <string name="cd_radar_icon">Radar uyarısı</string>
     <string name="cd_speed_limit_sign">Hız limiti tabelası</string>
     <string name="cd_center_location">Konumuma odaklan</string>
     <string name="cd_turkey_map_view">Tüm Türkiye haritası</string>
+    <string name="cd_stop_route">Rotayı sonlandır</string>
 </resources>

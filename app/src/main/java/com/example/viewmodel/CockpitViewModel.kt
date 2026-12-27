@@ -4,6 +4,7 @@ import android.app.Application
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.data.CockpitFixtures
 import com.example.data.CockpitPreferences
 import com.example.model.AlertLevel
@@ -11,9 +12,8 @@ import com.example.model.CameraMode
 import com.example.model.CockpitSettings
 import com.example.model.CockpitTab
 import com.example.model.CockpitUiState
-import com.example.model.DrivingMode
 import com.example.model.GeocodedPlace
-import com.example.model.LatLon
+import com.example.model.GpsStatus
 import com.example.model.NavigationDestination
 import com.example.model.RadarPoint
 import com.example.model.RadarType
@@ -21,15 +21,15 @@ import com.example.model.RouteAlternative
 import com.example.model.RouteStep
 import com.example.model.SpeedUnit
 import com.example.model.ThemeMode
-import com.example.BuildConfig
-import com.example.model.UpdateUiState
 import com.example.model.UpcomingRadarUi
+import com.example.model.UpdateUiState
 import com.example.model.VoiceUiState
 import com.example.service.AppUpdateChecker
 import com.example.service.GpsReading
 import com.example.service.SpeedLocationManager
 import com.example.service.TurkeyGeoService
 import com.example.service.VoiceAndAlertManager
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -47,16 +47,8 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
 
     private val _uiState = MutableStateFlow(
         CockpitUiState(
-            activeDestination = CockpitFixtures.destinations.first(),
-            routeAlternatives = CockpitFixtures.routes,
-            routePolyline = listOf(
-                LatLon(41.0082, 28.9784),
-                LatLon(41.0020, 29.0050),
-                LatLon(40.9904, 29.0291),
-                LatLon(40.9803, 29.0252),
-            ),
             radarVersion = 1,
-            routeVersion = 1,
+            routeVersion = 0,
         )
     )
     val uiState: StateFlow<CockpitUiState> = _uiState.asStateFlow()
@@ -80,23 +72,27 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
     val locationManager = SpeedLocationManager(
         context = application,
         onLocationUpdate = { reading -> handleGpsReading(reading) },
-        onStatusChange = { status ->
-            _uiState.update { it.copy(gpsStatusText = status) }
+        onStatusChange = { status, statusText ->
+            _uiState.update { it.copy(gpsStatus = status, gpsStatusText = statusText) }
         },
     )
 
     private var lastOverspeedVoiceMs = 0L
     private var lastNextLimitAnnouncedKey: String? = null
     private val announcedRadarIds = mutableSetOf<String>()
-    private var lastLoopProgress = 0f
-    private var corridorSamples = mutableListOf<Float>()
     private var userReportCounter = 1
     private var toastTimestampMs = 0L
-    private var routeTotalMeters = 8400f
-    private var routeOriginLat = 41.0082
-    private var routeOriginLon = 28.9784
-
+    private var routeTotalMeters = 0f
+    private var lastReverseGeoLat = Double.NaN
+    private var lastReverseGeoLon = Double.NaN
+    private var lastReverseGeoMs = 0L
+    private var lastRerouteMs = 0L
+    private var didAutoCenterFirstFix = false
     private var didAutoCheckUpdates = false
+
+    private var autocompleteJob: Job? = null
+    private var reverseGeoJob: Job? = null
+    private var routeJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -109,199 +105,273 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
-        CockpitFixtures.destinations.firstOrNull()?.let { initial ->
-            fetchAndApplyRoute(initial, announce = false, zoomToRoute = false)
-        }
+        // Start real GPS tracking immediately if permission is already granted
+        refreshLocationTracking()
 
+        // Initialize radar distances around default/initial coordinate
+        recomputeNearbyRadars(
+            lat = _uiState.value.currentLat,
+            lon = _uiState.value.currentLon,
+            speedKmh = 0f,
+            speedLimitKmh = _uiState.value.speedLimitKmh,
+        )
+
+        // Lightweight timer only for clearing expired toast banners
         viewModelScope.launch {
-            startSmoothDrivingLoop()
+            while (true) {
+                delay(500L)
+                val state = _uiState.value
+                if (state.lastToastMessage != null &&
+                    SystemClock.elapsedRealtime() - toastTimestampMs >= 3500L
+                ) {
+                    _uiState.update { it.copy(lastToastMessage = null) }
+                }
+            }
         }
     }
 
-    /**
-     * Tuned 120ms telemetry tick (~8.3 Hz) keeps animations silky-smooth while
-     * preventing Compose/OSMDroid flooding and GC lag on real devices & emulators.
-     */
-    private suspend fun startSmoothDrivingLoop() {
-        val tickMs = 120L
-        val dtSec = tickMs / 1000f
-        while (true) {
-            delay(tickMs)
-            val state = _uiState.value
-            val nowMs = SystemClock.elapsedRealtime()
-
-            val activeToast = if (state.lastToastMessage != null && nowMs - toastTimestampMs < 3500L) {
-                state.lastToastMessage
-            } else {
-                null
-            }
-
-            val nextSpeed = if (state.drivingMode == DrivingMode.SIMULATION) {
-                val diff = state.targetSimSpeedKmh - state.currentSpeedKmh
-                (state.currentSpeedKmh + diff * (dtSec * 2.5f)).coerceIn(0f, 190f)
-            } else {
-                state.currentSpeedKmh
-            }
-
-            val deltaMeters = (nextSpeed / 3.6f) * dtSec
-            val rawProgress = state.roadProgressMeters + deltaMeters
-            val safeRouteLen = routeTotalMeters.coerceAtLeast(800f)
-            val loopMeters = rawProgress % safeRouteLen
-
-            if (loopMeters < lastLoopProgress) {
-                announcedRadarIds.clear()
-                corridorSamples.clear()
-                lastNextLimitAnnouncedKey = null
-            }
-            lastLoopProgress = loopMeters
-
-            // Follow REAL route polyline coordinates & bearing in Simulation mode!
-            val (nextLat, nextLon, nextHeading) = if (
-                state.drivingMode == DrivingMode.SIMULATION && state.routePolyline.size >= 2
-            ) {
-                val (pos, bearing) = TurkeyGeoService.interpolateAlongPolyline(
-                    state.routePolyline,
-                    loopMeters,
+    fun refreshLocationTracking() {
+        val started = locationManager.startUpdates()
+        if (!started && !locationManager.hasLocationPermission()) {
+            _uiState.update {
+                it.copy(
+                    gpsStatus = GpsStatus.PERMISSION_NEEDED,
+                    gpsStatusText = "Konum izni gerekli",
                 )
-                Triple(pos.lat, pos.lon, bearing)
-            } else {
-                Triple(state.currentLat, state.currentLon, state.headingDegrees)
             }
+        }
+    }
 
-            // Determine CURRENT step & NEXT ROAD SPEED LIMIT preview from real route steps!
-            val stepInfo = resolveStepAndNextLimit(
-                steps = state.routeSteps,
-                progressM = loopMeters,
-                fallbackZones = CockpitFixtures.speedZones,
+    private fun handleGpsReading(reading: GpsReading) {
+        val nowMs = SystemClock.elapsedRealtime()
+        val prev = _uiState.value
+
+        val newHeading = if (reading.hasBearing) reading.bearing else prev.headingDegrees
+        val coordsText = SpeedLocationManager.formatCoords(reading.latitude, reading.longitude)
+
+        // Real route guidance projection when actively navigating
+        var currentRoadName = if (prev.currentAddress.road.isNotBlank()) prev.currentAddress.road else prev.currentRoadName
+        var currentLimit = prev.speedLimitKmh
+        var nextLimit = prev.nextSpeedLimitKmh
+        var nextLimitDistM = prev.nextSpeedLimitDistanceM
+        var nextLimitRoad = prev.nextSpeedLimitRoadName
+        var maneuverText = prev.currentManeuverText
+        var maneuverDistM = prev.maneuverDistanceM
+        var isRightTurn = prev.isRightTurnNext
+        var laneHint = prev.nextLaneHint
+        var remKm = prev.remainingDistanceKm
+        var etaMin = prev.etaMinutes
+        var progressM = prev.roadProgressMeters
+        var shouldReroute = false
+        var arrived = false
+
+        val activeDest = prev.activeDestination
+        if (prev.isNavigating && activeDest != null && prev.routePolyline.size >= 2) {
+            val proj = TurkeyGeoService.projectOntoPolyline(
+                polyline = prev.routePolyline,
+                lat = reading.latitude,
+                lon = reading.longitude,
             )
+            progressM = proj.progressMeters
+            val safeTotal = routeTotalMeters.coerceAtLeast(100f)
+            val distToDestM = TurkeyGeoService.haversineKm(
+                reading.latitude,
+                reading.longitude,
+                activeDest.lat,
+                activeDest.lon,
+            ) * 1000.0
 
-            // Subtle curve cue for lane visuals
-            val curve = ((nextHeading - state.headingDegrees) / 25f).coerceIn(-1f, 1f)
-
-            // Upcoming radars relative to loop distance
-            val upcoming = radars.map { radar ->
-                val rawDist = radar.roadPositionMeters - (loopMeters % CockpitFixtures.LOOP_DISTANCE_METERS)
-                val wrappedDist = if (rawDist >= -20f) rawDist else rawDist + CockpitFixtures.LOOP_DISTANCE_METERS
-                UpcomingRadarUi(radar = radar, distanceMeters = wrappedDist.toInt().coerceAtLeast(0))
-            }.sortedBy { it.distanceMeters }
-
-            val nearest = upcoming.firstOrNull()
-            val alertDistance = state.settings.radarAlertDistanceM
-            val isApproachingRadar = nearest != null && nearest.distanceMeters in 15..alertDistance
-
-            // Corridor average speed tracking
-            val corridorRadar = nearest?.takeIf {
-                it.radar.type == RadarType.AVERAGE_CORRIDOR && it.distanceMeters < 900
-            }
-            val avgCorridor = if (corridorRadar != null) {
-                corridorSamples.add(nextSpeed)
-                if (corridorSamples.size > 90) corridorSamples.removeAt(0)
-                corridorSamples.average().toFloat()
-            } else {
-                if (corridorSamples.isNotEmpty() && nearest?.radar?.type != RadarType.AVERAGE_CORRIDOR) {
-                    corridorSamples.clear()
-                }
-                null
-            }
-            val corridorProg = corridorRadar?.let {
-                (1f - (it.distanceMeters / 900f)).coerceIn(0f, 1f)
-            } ?: 0f
-
-            // Overspeed check against CURRENT real road limit
-            val limit = stepInfo.currentLimit
-            val tolerance = state.settings.speedToleranceKmh
-            val isOverspeed = nextSpeed > (limit + tolerance)
-            val overspeedDur = if (isOverspeed) state.overspeedDurationSec + dtSec else 0f
-
-            val alertLevel = when {
-                isOverspeed -> AlertLevel.OVERSPEED
-                isApproachingRadar -> AlertLevel.APPROACHING_RADAR
-                else -> AlertLevel.NORMAL
+            if (distToDestM <= 45.0 && safeTotal > 120f) {
+                arrived = true
+            } else if (proj.distanceFromRouteMeters > 160f && nowMs - lastRerouteMs > 18_000L) {
+                shouldReroute = true
             }
 
-            val bannerMsg = when (alertLevel) {
-                AlertLevel.OVERSPEED ->
-                    "Hız sınırı aşıldı! Mevcut limit $limit ${state.settings.speedUnit.label}."
-                AlertLevel.APPROACHING_RADAR ->
-                    nearest?.let { "${it.radar.type.label} · ${it.distanceMeters} m ileride" }
-                AlertLevel.NORMAL -> null
-            }
+            val stepInfo = resolveStepAndNextLimit(prev.routeSteps, progressM)
+            if (stepInfo != null) {
+                currentRoadName = stepInfo.currentRoadName
+                currentLimit = stepInfo.currentLimit
+                maneuverText = stepInfo.maneuverText
+                maneuverDistM = stepInfo.maneuverDistM
+                isRightTurn = stepInfo.isRightTurn
+                laneHint = stepInfo.laneHint
+                nextLimit = stepInfo.nextLimit
+                nextLimitDistM = stepInfo.nextLimitDistM
+                nextLimitRoad = stepInfo.nextLimitRoadName
 
-            // Advance notice when approaching a LOWER speed limit (< 450 m ahead)
-            val nextLim = stepInfo.nextLimit
-            val nextLimDist = stepInfo.nextLimitDistM
-            if (nextLim != null && nextLimDist != null && nextLim < limit && nextLimDist in 80..450) {
-                val key = "${stepInfo.nextLimitRoadName}_$nextLim"
-                if (lastNextLimitAnnouncedKey != key) {
-                    lastNextLimitAnnouncedKey = key
-                    if (state.settings.voiceAlertsEnabled) {
-                        voiceManager.speak(
-                            "Yaklaşık $nextLimDist metre sonra hız sınırı $nextLim kilometre."
-                        )
+                if (nextLimit != null && nextLimitDistM != null && nextLimit < currentLimit && nextLimitDistM in 60..450) {
+                    val key = "${nextLimitRoad}_$nextLimit"
+                    if (lastNextLimitAnnouncedKey != key) {
+                        lastNextLimitAnnouncedKey = key
+                        if (prev.settings.voiceAlertsEnabled) {
+                            voiceManager.speak("Yaklaşık $nextLimitDistM metre sonra hız sınırı $nextLimit kilometre.")
+                        }
                     }
                 }
             }
 
-            // Radar alert voice/chime once per radar
-            if (isApproachingRadar && nearest != null && nearest.distanceMeters <= alertDistance) {
-                if (announcedRadarIds.add(nearest.radar.id)) {
-                    val tr = Locale.forLanguageTag("tr")
-                    triggerAlertFeedback(
-                        isUrgent = false,
-                        spoken = "Dikkat, ${nearest.distanceMeters} metre ileride ${nearest.radar.type.label.lowercase(tr)}. Hız sınırı ${nearest.radar.speedLimitKmh}.",
-                        settings = state.settings,
-                    )
-                }
-            }
+            remKm = ((safeTotal - progressM) / 1000f).coerceAtLeast(0.05f)
+            val effectiveKmh = if (reading.speedKmh >= 12f) reading.speedKmh else 42f
+            etaMin = ((remKm / effectiveKmh) * 60f).toInt().coerceAtLeast(1)
+        } else if (!prev.isNavigating) {
+            // Standby mode: keep next limit clear unless driving on a known road
+            nextLimit = null
+            nextLimitDistM = null
+            nextLimitRoad = null
+        }
 
-            // Overspeed voice/chime with cooldown
-            if (isOverspeed && nowMs - lastOverspeedVoiceMs > 7500L) {
-                lastOverspeedVoiceMs = nowMs
+        val recenterVer = if (!didAutoCenterFirstFix) {
+            didAutoCenterFirstFix = true
+            prev.mapRecenterVehicleVersion + 1
+        } else {
+            prev.mapRecenterVehicleVersion
+        }
+
+        _uiState.update {
+            it.copy(
+                hasLocationFix = true,
+                gpsStatus = GpsStatus.ACTIVE,
+                gpsAccuracyMeters = reading.accuracyMeters,
+                altitudeMeters = reading.altitudeMeters,
+                currentLat = reading.latitude,
+                currentLon = reading.longitude,
+                currentSpeedKmh = reading.speedKmh,
+                headingDegrees = newHeading,
+                gpsCoordinates = coordsText,
+                currentRoadName = currentRoadName,
+                speedLimitKmh = currentLimit,
+                nextSpeedLimitKmh = nextLimit,
+                nextSpeedLimitDistanceM = nextLimitDistM,
+                nextSpeedLimitRoadName = nextLimitRoad,
+                currentManeuverText = maneuverText,
+                maneuverDistanceM = maneuverDistM,
+                isRightTurnNext = isRightTurn,
+                nextLaneHint = laneHint,
+                roadProgressMeters = progressM,
+                remainingDistanceKm = remKm,
+                etaMinutes = etaMin,
+                mapRecenterVehicleVersion = recenterVer,
+            )
+        }
+
+        // Update real Haversine radar distances and trigger real alerts
+        recomputeNearbyRadars(
+            lat = reading.latitude,
+            lon = reading.longitude,
+            speedKmh = reading.speedKmh,
+            speedLimitKmh = currentLimit,
+        )
+
+        // Reverse geocode driver's real street/district/city when moved enough or periodically
+        maybeReverseGeocode(reading.latitude, reading.longitude, nowMs)
+
+        if (arrived && activeDest != null) {
+            stopNavigation(announce = false)
+            val msg = "Hedefe ulaştınız: ${activeDest.name}"
+            showToast(msg)
+            if (_uiState.value.settings.voiceAlertsEnabled) {
+                voiceManager.speak(msg)
+            }
+        } else if (shouldReroute && activeDest != null) {
+            lastRerouteMs = nowMs
+            showToast("Rota dışına çıkıldı, yeniden hesaplanıyor…")
+            fetchAndApplyRoute(activeDest, announce = false, zoomToRoute = false)
+        }
+    }
+
+    private fun maybeReverseGeocode(lat: Double, lon: Double, nowMs: Long) {
+        val movedKm = if (lastReverseGeoLat.isNaN() || lastReverseGeoLon.isNaN()) {
+            Double.MAX_VALUE
+        } else {
+            TurkeyGeoService.haversineKm(lastReverseGeoLat, lastReverseGeoLon, lat, lon)
+        }
+        val elapsedMs = nowMs - lastReverseGeoMs
+        if (movedKm < 0.06 && elapsedMs < 25_000L) return
+
+        lastReverseGeoLat = lat
+        lastReverseGeoLon = lon
+        lastReverseGeoMs = nowMs
+
+        reverseGeoJob?.cancel()
+        reverseGeoJob = viewModelScope.launch {
+            _uiState.update { it.copy(isResolvingAddress = true) }
+            val info = TurkeyGeoService.reverseGeocode(lat, lon)
+            _uiState.update { state ->
+                state.copy(
+                    currentAddress = info,
+                    isResolvingAddress = false,
+                    currentRoadName = if (!state.isNavigating && info.road.isNotBlank()) info.road
+                    else state.currentRoadName.ifBlank { info.title },
+                )
+            }
+        }
+    }
+
+    private fun recomputeNearbyRadars(
+        lat: Double,
+        lon: Double,
+        speedKmh: Float,
+        speedLimitKmh: Int,
+    ) {
+        val state = _uiState.value
+        val nowMs = SystemClock.elapsedRealtime()
+        val upcoming = radars.map { radar ->
+            val distM = (TurkeyGeoService.haversineKm(lat, lon, radar.lat, radar.lon) * 1000.0)
+                .toInt()
+                .coerceAtLeast(0)
+            UpcomingRadarUi(radar = radar, distanceMeters = distM)
+        }.sortedBy { it.distanceMeters }
+
+        val nearest = upcoming.firstOrNull()
+        val alertDistance = state.settings.radarAlertDistanceM
+        val isApproachingRadar = state.hasLocationFix &&
+            nearest != null &&
+            nearest.distanceMeters <= alertDistance
+
+        val tolerance = state.settings.speedToleranceKmh
+        val isOverspeed = speedKmh > (speedLimitKmh + tolerance) && speedKmh >= 10f
+
+        val alertLevel = when {
+            isOverspeed -> AlertLevel.OVERSPEED
+            isApproachingRadar -> AlertLevel.APPROACHING_RADAR
+            else -> AlertLevel.NORMAL
+        }
+
+        val bannerMsg = when (alertLevel) {
+            AlertLevel.OVERSPEED ->
+                "Hız sınırı aşıldı! Mevcut limit $speedLimitKmh ${state.settings.speedUnit.label}."
+            AlertLevel.APPROACHING_RADAR ->
+                nearest?.let { "${it.radar.type.label} · ${it.distanceMeters} m mesafede" }
+            AlertLevel.NORMAL -> null
+        }
+
+        if (isApproachingRadar && nearest != null) {
+            if (announcedRadarIds.add(nearest.radar.id)) {
+                val tr = Locale.forLanguageTag("tr")
                 triggerAlertFeedback(
-                    isUrgent = true,
-                    spoken = "Hız sınırını aştınız. Limit $limit kilometre.",
+                    isUrgent = false,
+                    spoken = "Dikkat, ${nearest.distanceMeters} metre ileride ${nearest.radar.type.label.lowercase(tr)}. Hız sınırı ${nearest.radar.speedLimitKmh}.",
                     settings = state.settings,
                 )
             }
+        }
 
-            val dest = state.activeDestination
-            val remKm = ((safeRouteLen - loopMeters) / 1000f).coerceAtLeast(0.1f)
-            val etaMin = if (dest != null) {
-                val effectiveKmh = if (remKm > 80f) 94f else nextSpeed.coerceAtLeast(35f)
-                ((remKm / effectiveKmh) * 60f).toInt().coerceAtLeast(1)
-            } else {
-                0
-            }
+        if (isOverspeed && nowMs - lastOverspeedVoiceMs > 8000L) {
+            lastOverspeedVoiceMs = nowMs
+            triggerAlertFeedback(
+                isUrgent = true,
+                spoken = "Hız sınırını aştınız. Limit $speedLimitKmh kilometre.",
+                settings = state.settings,
+            )
+        }
 
-            _uiState.update {
-                it.copy(
-                    currentLat = nextLat,
-                    currentLon = nextLon,
-                    currentSpeedKmh = nextSpeed,
-                    roadProgressMeters = loopMeters,
-                    speedLimitKmh = limit,
-                    nextSpeedLimitKmh = nextLim,
-                    nextSpeedLimitDistanceM = nextLimDist,
-                    nextSpeedLimitRoadName = stepInfo.nextLimitRoadName,
-                    currentRoadName = stepInfo.currentRoadName,
-                    currentManeuverText = stepInfo.maneuverText,
-                    nextLaneHint = stepInfo.laneHint,
-                    isRightTurnNext = stepInfo.isRightTurn,
-                    roadCurve = curve,
-                    headingDegrees = nextHeading,
-                    alertLevel = alertLevel,
-                    nearestRadar = nearest,
-                    upcomingRadars = upcoming,
-                    averageCorridorSpeedKmh = avgCorridor,
-                    corridorProgress = corridorProg,
-                    overspeedDurationSec = overspeedDur,
-                    alertBannerMessage = bannerMsg,
-                    remainingDistanceKm = remKm,
-                    maneuverDistanceM = stepInfo.maneuverDistM,
-                    etaMinutes = etaMin,
-                    lastToastMessage = activeToast,
-                )
-            }
+        _uiState.update {
+            it.copy(
+                nearestRadar = nearest,
+                upcomingRadars = upcoming,
+                alertLevel = alertLevel,
+                alertBannerMessage = bannerMsg,
+            )
         }
     }
 
@@ -320,49 +390,27 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
     private fun resolveStepAndNextLimit(
         steps: List<RouteStep>,
         progressM: Float,
-        fallbackZones: List<com.example.model.SpeedZone>,
-    ): StepResolution {
-        if (steps.isNotEmpty()) {
-            val curIdx = steps.indexOfFirst { progressM >= it.startOffsetMeters && progressM <= it.endOffsetMeters }
-                .takeIf { it >= 0 } ?: 0
-            val cur = steps[curIdx]
-            val nextTurn = steps.getOrNull(curIdx + 1) ?: cur
-            val distToTurn = (cur.endOffsetMeters - progressM).toInt().coerceAtLeast(20)
+    ): StepResolution? {
+        if (steps.isEmpty()) return null
+        val curIdx = steps.indexOfFirst { progressM >= it.startOffsetMeters && progressM <= it.endOffsetMeters }
+            .takeIf { it >= 0 } ?: if (progressM > steps.last().endOffsetMeters) steps.lastIndex else 0
+        val cur = steps[curIdx]
+        val nextTurn = steps.getOrNull(curIdx + 1) ?: cur
+        val distToTurn = (cur.endOffsetMeters - progressM).toInt().coerceAtLeast(10)
 
-            // Look ahead for the FIRST upcoming step whose speed limit DIFFERS from current limit!
-            val nextDifferent = steps.drop(curIdx + 1).firstOrNull { it.speedLimitKmh != cur.speedLimitKmh }
-            val nextLimitDist = nextDifferent?.let { (it.startOffsetMeters - progressM).toInt().coerceAtLeast(20) }
+        val nextDifferent = steps.drop(curIdx + 1).firstOrNull { it.speedLimitKmh != cur.speedLimitKmh }
+        val nextLimitDist = nextDifferent?.let { (it.startOffsetMeters - progressM).toInt().coerceAtLeast(10) }
 
-            return StepResolution(
-                currentRoadName = cur.roadName,
-                currentLimit = cur.speedLimitKmh,
-                maneuverText = nextTurn.maneuverText,
-                maneuverDistM = distToTurn,
-                isRightTurn = nextTurn.isRightTurn,
-                laneHint = nextTurn.laneHint,
-                nextLimit = nextDifferent?.speedLimitKmh,
-                nextLimitDistM = nextLimitDist,
-                nextLimitRoadName = nextDifferent?.roadName,
-            )
-        }
-
-        // Fallback to looped speed zones
-        val lp = progressM % CockpitFixtures.LOOP_DISTANCE_METERS
-        val zIdx = fallbackZones.indexOfFirst { lp >= it.startMeters && lp < it.endMeters }
-            .takeIf { it >= 0 } ?: 0
-        val z = fallbackZones[zIdx]
-        val nextZ = fallbackZones[(zIdx + 1) % fallbackZones.size]
-        val distToNext = (z.endMeters - lp).toInt().coerceAtLeast(20)
         return StepResolution(
-            currentRoadName = z.roadName,
-            currentLimit = z.limitKmh,
-            maneuverText = "Düz devam et",
-            maneuverDistM = distToNext,
-            isRightTurn = true,
-            laneHint = 0,
-            nextLimit = nextZ.limitKmh,
-            nextLimitDistM = distToNext,
-            nextLimitRoadName = nextZ.roadName,
+            currentRoadName = cur.roadName,
+            currentLimit = cur.speedLimitKmh,
+            maneuverText = nextTurn.maneuverText,
+            maneuverDistM = distToTurn,
+            isRightTurn = nextTurn.isRightTurn,
+            laneHint = nextTurn.laneHint,
+            nextLimit = nextDifferent?.speedLimitKmh,
+            nextLimitDistM = nextLimitDist,
+            nextLimitRoadName = nextDifferent?.roadName,
         )
     }
 
@@ -372,24 +420,14 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
         if (settings.voiceAlertsEnabled) voiceManager.speak(spoken)
     }
 
-    private fun handleGpsReading(reading: GpsReading) {
-        _uiState.update { state ->
-            if (state.drivingMode != DrivingMode.LIVE_GPS) return@update state
-            state.copy(
-                gpsActive = true,
-                currentLat = reading.latitude,
-                currentLon = reading.longitude,
-                currentSpeedKmh = reading.speedKmh,
-                headingDegrees = if (reading.bearing > 0f) reading.bearing else state.headingDegrees,
-                gpsCoordinates = SpeedLocationManager.formatCoords(reading.latitude, reading.longitude),
-            )
-        }
-    }
-
     // --- Navigation & Shell Actions ---
 
     fun selectTab(tab: CockpitTab) {
         _uiState.update { it.copy(selectedTab = tab) }
+    }
+
+    fun openSearchScreen() {
+        _uiState.update { it.copy(selectedTab = CockpitTab.NAVIGATION) }
     }
 
     fun toggleThemeMode() {
@@ -422,57 +460,150 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(mapRecenterVehicleVersion = it.mapRecenterVehicleVersion + 1) }
     }
 
-    fun setDrivingMode(mode: DrivingMode) {
-        if (mode == DrivingMode.LIVE_GPS) {
-            val started = locationManager.startUpdates()
-            _uiState.update {
-                it.copy(
-                    drivingMode = if (started) DrivingMode.LIVE_GPS else DrivingMode.SIMULATION,
-                    gpsActive = started,
-                )
-            }
-            if (started) showToast("Canlı GPS hız ve konum takibi aktif")
-        } else {
-            locationManager.stopUpdates()
-            _uiState.update {
-                it.copy(
-                    drivingMode = DrivingMode.SIMULATION,
-                    gpsActive = false,
-                    gpsStatusText = "Hazır",
-                )
-            }
-            showToast("Güvenli sürüş simülasyonu aktif")
+    fun stopNavigation(announce: Boolean = true) {
+        routeJob?.cancel()
+        routeTotalMeters = 0f
+        lastNextLimitAnnouncedKey = null
+        _uiState.update {
+            it.copy(
+                isNavigating = false,
+                activeDestination = null,
+                routePolyline = emptyList(),
+                routeSteps = emptyList(),
+                routeAlternatives = emptyList(),
+                routeVersion = it.routeVersion + 1,
+                roadProgressMeters = 0f,
+                remainingDistanceKm = 0f,
+                etaMinutes = 0,
+                maneuverDistanceM = 0,
+                nextSpeedLimitKmh = null,
+                nextSpeedLimitDistanceM = null,
+                nextSpeedLimitRoadName = null,
+                isCalculatingRoute = false,
+                currentRoadName = it.currentAddress.road.ifBlank { it.currentAddress.title },
+                mapRecenterVehicleVersion = it.mapRecenterVehicleVersion + 1,
+            )
+        }
+        if (announce) {
+            showToast("Rota sonlandırıldı · Bekleme modunda")
         }
     }
 
-    fun adjustSimSpeed(deltaKmh: Float) {
-        _uiState.update { state ->
-            val target = (state.targetSimSpeedKmh + deltaKmh).coerceIn(0f, 180f)
-            state.copy(targetSimSpeedKmh = target)
+    // --- Google-Style Live Autocomplete & Real Turkey Routing ---
+
+    fun onSearchQueryChanged(query: String) {
+        _uiState.update { it.copy(searchQuery = query) }
+        autocompleteJob?.cancel()
+
+        val clean = query.trim()
+        if (clean.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    searchResults = emptyList(),
+                    isSearchingAddress = false,
+                    searchStatusMessage = null,
+                )
+            }
+            return
+        }
+
+        val originLat = _uiState.value.currentLat
+        val originLon = _uiState.value.currentLon
+
+        // 1. Show instant zero-latency local suggestions immediately while typing
+        val instant = TurkeyGeoService.instantOfflineSuggestions(clean, originLat, originLon)
+        _uiState.update {
+            it.copy(
+                searchResults = instant,
+                isSearchingAddress = clean.length >= 2,
+                searchStatusMessage = if (clean.length >= 2) "Öneriler aranıyor…" else null,
+            )
+        }
+
+        if (clean.length < 2) return
+
+        // 2. Debounced live OpenStreetMap Nominatim autocomplete biased to real GPS location
+        autocompleteJob = viewModelScope.launch {
+            delay(280L)
+            val live = TurkeyGeoService.autocompleteInTurkey(
+                query = clean,
+                originLat = _uiState.value.currentLat,
+                originLon = _uiState.value.currentLon,
+                boundedNearMe = false,
+            )
+            // Ignore stale result if query changed
+            if (_uiState.value.searchQuery.trim() != clean) return@launch
+            _uiState.update {
+                it.copy(
+                    searchResults = live,
+                    isSearchingAddress = false,
+                    searchStatusMessage = when {
+                        live.isEmpty() -> "Eşleşen adres bulunamadı"
+                        live.any { p -> p.fromOnlineSearch } -> "Konumunuza göre öneriler"
+                        else -> "Çevrimdışı Türkiye önerileri"
+                    },
+                )
+            }
         }
     }
 
-    fun setSimSpeed(speedKmh: Float) {
-        _uiState.update { it.copy(targetSimSpeedKmh = speedKmh.coerceIn(0f, 180f)) }
+    fun searchNearbyCategory(query: String, label: String, openMapTab: Boolean = false) {
+        autocompleteJob?.cancel()
+        val originLat = _uiState.value.currentLat
+        val originLon = _uiState.value.currentLon
+        _uiState.update {
+            it.copy(
+                searchQuery = label,
+                isSearchingAddress = true,
+                searchStatusMessage = "Yakındaki $label aranıyor…",
+                selectedTab = if (openMapTab) CockpitTab.NAVIGATION else it.selectedTab,
+            )
+        }
+        autocompleteJob = viewModelScope.launch {
+            val nearby = TurkeyGeoService.autocompleteInTurkey(
+                query = query,
+                originLat = originLat,
+                originLon = originLon,
+                boundedNearMe = true,
+            ).ifEmpty {
+                TurkeyGeoService.autocompleteInTurkey(
+                    query = query,
+                    originLat = originLat,
+                    originLon = originLon,
+                    boundedNearMe = false,
+                )
+            }
+            _uiState.update {
+                it.copy(
+                    searchResults = nearby,
+                    isSearchingAddress = false,
+                    searchStatusMessage = if (nearby.isNotEmpty()) {
+                        "Yakındaki $label sonuçları (${nearby.size})"
+                    } else {
+                        "Yakında $label bulunamadı"
+                    },
+                )
+            }
+        }
     }
-
-    // --- Turkey Geocoding & Nearest-Location Auto-Routing ---
 
     fun searchAndRouteNearest(query: String, openMapTab: Boolean = false) {
         val clean = query.trim()
         if (clean.isBlank()) return
+        autocompleteJob?.cancel()
         val originLat = _uiState.value.currentLat
         val originLon = _uiState.value.currentLon
 
         _uiState.update {
             it.copy(
+                searchQuery = clean,
                 isSearchingAddress = true,
-                searchStatusMessage = "Türkiye'de en yakın konum aranıyor…",
+                searchStatusMessage = "En yakın konum aranıyor…",
                 selectedTab = if (openMapTab) CockpitTab.NAVIGATION else it.selectedTab,
             )
         }
 
-        viewModelScope.launch {
+        autocompleteJob = viewModelScope.launch {
             val results = TurkeyGeoService.searchNearestInTurkey(clean, originLat, originLon)
             val nearest = results.firstOrNull()
             if (nearest == null) {
@@ -490,11 +621,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
                 it.copy(
                     isSearchingAddress = false,
                     searchResults = results,
-                    searchStatusMessage = if (nearest.fromOnlineSearch) {
-                        "En yakın konum bulundu (OpenStreetMap Türkiye)"
-                    } else {
-                        "En yakın konum bulundu (Türkiye veri tabanı)"
-                    },
+                    searchStatusMessage = "En yakın konum seçildi",
                 )
             }
             routeToGeocodedPlace(nearest, announce = true)
@@ -502,15 +629,19 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun clearSearchResults() {
+        autocompleteJob?.cancel()
         _uiState.update {
             it.copy(
+                searchQuery = "",
                 searchResults = emptyList(),
+                isSearchingAddress = false,
                 searchStatusMessage = null,
             )
         }
     }
 
     fun routeToGeocodedPlace(place: GeocodedPlace, announce: Boolean = true) {
+        autocompleteJob?.cancel()
         val dest = NavigationDestination(
             id = place.id,
             name = place.name,
@@ -518,17 +649,30 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
             geoQuery = "${place.name}, ${place.subtitle}, Türkiye",
             lat = place.lat,
             lon = place.lon,
-            totalDistanceKm = place.distanceKm.toFloat().coerceAtLeast(0.5f),
-            etaMinutes = ((place.distanceKm / 55.0) * 60.0).toInt().coerceAtLeast(2),
+            totalDistanceKm = place.distanceKm.toFloat().coerceAtLeast(0.1f),
+            etaMinutes = ((place.distanceKm / 50.0) * 60.0).toInt().coerceAtLeast(1),
             nextManeuver = "Ana yoldan devam et",
-            maneuverDistanceM = 350,
+            maneuverDistanceM = 0,
             nextStreet = place.name,
             isRightTurn = place.lon >= _uiState.value.currentLon,
         )
+        _uiState.update {
+            it.copy(
+                searchQuery = place.name,
+                searchResults = emptyList(),
+                searchStatusMessage = null,
+            )
+        }
         fetchAndApplyRoute(dest, announce = announce, zoomToRoute = true)
     }
 
     fun selectDestination(destination: NavigationDestination) {
+        _uiState.update {
+            it.copy(
+                searchResults = emptyList(),
+                searchStatusMessage = null,
+            )
+        }
         fetchAndApplyRoute(destination, announce = true, zoomToRoute = true)
     }
 
@@ -537,24 +681,19 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
         announce: Boolean,
         zoomToRoute: Boolean,
     ) {
-        val originLat = if (_uiState.value.drivingMode == DrivingMode.LIVE_GPS) {
-            _uiState.value.currentLat
-        } else {
-            routeOriginLat
-        }
-        val originLon = if (_uiState.value.drivingMode == DrivingMode.LIVE_GPS) {
-            _uiState.value.currentLon
-        } else {
-            routeOriginLon
-        }
+        routeJob?.cancel()
+        val originLat = _uiState.value.currentLat
+        val originLon = _uiState.value.currentLon
+
         _uiState.update {
             it.copy(
+                isNavigating = true,
                 activeDestination = destination,
                 isCalculatingRoute = true,
             )
         }
 
-        viewModelScope.launch {
+        routeJob = viewModelScope.launch {
             val computed = TurkeyGeoService.calculateDrivingRoute(
                 originLat = originLat,
                 originLon = originLon,
@@ -562,8 +701,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
                 destLon = destination.lon,
                 destName = destination.name,
             )
-            routeTotalMeters = (computed.distanceKm * 1000f).coerceAtLeast(800f)
-            lastLoopProgress = 0f
+            routeTotalMeters = (computed.distanceKm * 1000f).coerceAtLeast(100f)
             lastNextLimitAnnouncedKey = null
 
             val updatedDest = destination.copy(
@@ -576,40 +714,44 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
                 isLiveRoute = computed.isLiveOsrm,
             )
 
+            val firstStep = computed.steps.firstOrNull()
+            val nextDiffLimit = computed.steps.drop(1).firstOrNull {
+                it.speedLimitKmh != (firstStep?.speedLimitKmh ?: 50)
+            }
+
+            // Count real radar checkpoints within ~2km of the route polyline
+            val routeRadarCount = radars.count { radar ->
+                val proj = TurkeyGeoService.projectOntoPolyline(computed.polyline, radar.lat, radar.lon)
+                proj.distanceFromRouteMeters <= 1200f
+            }
+
             val alternatives = listOf(
                 RouteAlternative(
                     id = "fast",
                     label = "En Hızlı",
                     durationMin = computed.etaMinutes,
                     distanceKm = computed.distanceKm,
-                    radarCount = if (computed.distanceKm > 80f) 6 else 3,
-                    trafficNote = if (computed.isLiveOsrm) "Gerçek rota" else "Tahmini rota",
-                ),
-                RouteAlternative(
-                    id = "low_radar",
-                    label = "Az Radar",
-                    durationMin = (computed.etaMinutes * 1.14f).toInt().coerceAtLeast(computed.etaMinutes + 2),
-                    distanceKm = computed.distanceKm * 1.09f,
-                    radarCount = 1,
-                    trafficNote = "Alternatif yol",
-                ),
-                RouteAlternative(
-                    id = "eco",
-                    label = "Ekonomik",
-                    durationMin = (computed.etaMinutes * 1.2f).toInt().coerceAtLeast(computed.etaMinutes + 3),
-                    distanceKm = computed.distanceKm * 0.96f,
-                    radarCount = 2,
-                    trafficNote = "%12 yakıt tasarrufu",
+                    radarCount = routeRadarCount,
+                    trafficNote = if (computed.isLiveOsrm) "Gerçek rota" else "Çevrimdışı rota",
                 ),
             )
 
             _uiState.update {
                 it.copy(
+                    isNavigating = true,
                     activeDestination = updatedDest,
                     routePolyline = computed.polyline,
                     routeSteps = computed.steps,
                     routeVersion = it.routeVersion + 1,
                     roadProgressMeters = 0f,
+                    currentRoadName = firstStep?.roadName ?: it.currentAddress.road.ifBlank { destination.name },
+                    speedLimitKmh = firstStep?.speedLimitKmh ?: it.speedLimitKmh,
+                    nextSpeedLimitKmh = nextDiffLimit?.speedLimitKmh,
+                    nextSpeedLimitDistanceM = nextDiffLimit?.startOffsetMeters?.toInt(),
+                    nextSpeedLimitRoadName = nextDiffLimit?.roadName,
+                    currentManeuverText = computed.nextManeuver,
+                    isRightTurnNext = computed.isRightTurn,
+                    nextLaneHint = computed.steps.getOrNull(1)?.laneHint ?: 0,
                     remainingDistanceKm = computed.distanceKm,
                     etaMinutes = computed.etaMinutes,
                     maneuverDistanceM = computed.maneuverDistanceM,
@@ -621,11 +763,11 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
             }
 
             if (announce) {
-                val distLabel = String.format(Locale.US, "%.1f km", computed.distanceKm)
+                val distLabel = TurkeyGeoService.formatDistance(computed.distanceKm.toDouble())
                 showToast("Rota hazır: ${updatedDest.name} ($distLabel · ${computed.etaMinutes} dk)")
                 if (_uiState.value.settings.voiceAlertsEnabled) {
                     voiceManager.speak(
-                        "En yakın konum ${updatedDest.name} seçildi. Mesafe $distLabel, tahmini varış ${computed.etaMinutes} dakika."
+                        "${updatedDest.name} için rota hazır. Mesafe $distLabel, tahmini süre ${computed.etaMinutes} dakika."
                     )
                 }
             }
@@ -641,37 +783,43 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
                 etaMinutes = route.durationMin,
             )
         }
-        showToast("${route.label} rota seçildi")
     }
 
-    // --- Radar Actions ---
+    // --- Real GPS Radar Actions ---
 
     fun reportMobileRadar() {
         val state = _uiState.value
-        val aheadPos = (state.roadProgressMeters + 440f) % CockpitFixtures.LOOP_DISTANCE_METERS
+        val offsetDist = if (state.currentSpeedKmh >= 10f) 250.0 else 0.0
+        val radarCoord = if (offsetDist > 0.0) {
+            TurkeyGeoService.offsetCoordinate(state.currentLat, state.currentLon, state.headingDegrees, offsetDist)
+        } else {
+            com.example.model.LatLon(state.currentLat, state.currentLon)
+        }
+        val locationLabel = state.currentAddress.road.ifBlank { state.currentAddress.title }
         val newRadar = RadarPoint(
             id = "user_rad_${userReportCounter++}",
-            title = "Kullanıcı Bildirimi · Mobil Radar",
+            title = "Bildirim · $locationLabel",
             type = RadarType.MOBILE_RADAR,
             speedLimitKmh = state.speedLimitKmh,
-            roadPositionMeters = aheadPos,
-            laneOffset = if (userReportCounter % 2 == 0) 0.90f else -0.90f,
-            lat = state.currentLat + 0.004 * (if (userReportCounter % 2 == 0) 1 else -1),
-            lon = state.currentLon + 0.005,
+            lat = radarCoord.lat,
+            lon = radarCoord.lon,
             userReported = true,
         )
         radars.add(newRadar)
         _uiState.update { it.copy(radarVersion = it.radarVersion + 1) }
-        showToast("Mobil radar bildirildi (440 m ileride).")
+        recomputeNearbyRadars(state.currentLat, state.currentLon, state.currentSpeedKmh, state.speedLimitKmh)
+        showToast("Mobil radar konumunuza eklendi.")
         if (state.settings.voiceAlertsEnabled) {
-            voiceManager.speak("Mobil radar bildirildi ve rotaya eklendi.")
+            voiceManager.speak("Mobil radar bildirildi ve haritaya eklendi.")
         }
     }
 
     fun removeUserRadar(radarId: String) {
+        val state = _uiState.value
         radars.removeAll { it.id == radarId && it.userReported }
         announcedRadarIds.remove(radarId)
         _uiState.update { it.copy(radarVersion = it.radarVersion + 1) }
+        recomputeNearbyRadars(state.currentLat, state.currentLon, state.currentSpeedKmh, state.speedLimitKmh)
         showToast("Radar bildirimi kaldırıldı.")
     }
 
@@ -784,6 +932,14 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
         val state = _uiState.value
 
         val response: String = when {
+            cmd.contains("neredeyim") || cmd.contains("konumum") || cmd.contains("burası neresi") -> {
+                val addr = state.currentAddress
+                "Bulunduğunuz yer: ${addr.title}, ${addr.subtitle}."
+            }
+            cmd.contains("rotayı durdur") || cmd.contains("rotayi durdur") || cmd.contains("navigasyonu kapat") || cmd.contains("iptal") -> {
+                stopNavigation(announce = false)
+                "Rota sonlandırıldı, bekleme moduna dönüldü."
+            }
             cmd.contains("türkiye haritası") || cmd.contains("turkiye haritasi") || cmd.contains("tüm türkiye") -> {
                 selectTab(CockpitTab.NAVIGATION)
                 focusTurkeyOverview()
@@ -791,15 +947,16 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
             }
             cmd.contains("radar bildir") || cmd.contains("report radar") -> {
                 reportMobileRadar()
-                "Mobil radar bildirildi ve haritaya eklendi."
+                "Mobil radar konumunuza eklendi."
             }
             cmd.contains("radar") -> {
                 selectTab(CockpitTab.RADAR)
                 val nearest = state.nearestRadar
                 if (nearest != null) {
-                    "En yakın ${nearest.radar.type.label.lowercase(tr)} ${nearest.distanceMeters} metre ileride. Limit ${nearest.radar.speedLimitKmh}."
+                    val dist = TurkeyGeoService.formatDistance(nearest.distanceMeters / 1000.0)
+                    "En yakın ${nearest.radar.type.label.lowercase(tr)} $dist mesafede. Limit ${nearest.radar.speedLimitKmh}."
                 } else {
-                    "Rotada yaklaşan radar bulunmuyor."
+                    "Yakında kayıtlı radar bulunmuyor."
                 }
             }
             cmd.contains("hız sınırı") || cmd.contains("hiz siniri") || cmd.contains("limit") -> {
@@ -841,13 +998,21 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
                 selectTab(CockpitTab.SETTINGS)
                 "Ayarlar açıldı."
             }
-            cmd.contains("yavaşla") || cmd.contains("yavasla") -> {
-                adjustSimSpeed(-20f)
-                "Hız düşürülüyor."
+            cmd.contains("yakıt") || cmd.contains("yakit") || cmd.contains("benzin") -> {
+                searchNearbyCategory("akaryakıt benzin istasyonu", "Yakıt", openMapTab = true)
+                "Yakındaki akaryakıt istasyonları aranıyor."
             }
-            cmd.contains("hızlan") || cmd.contains("hizlan") -> {
-                adjustSimSpeed(20f)
-                "Simülasyon hızı artırılıyor."
+            cmd.contains("otopark") -> {
+                searchNearbyCategory("otopark", "Otopark", openMapTab = true)
+                "Yakındaki otoparklar aranıyor."
+            }
+            cmd.contains("hastane") -> {
+                searchNearbyCategory("hastane", "Hastane", openMapTab = true)
+                "Yakındaki hastaneler aranıyor."
+            }
+            cmd.contains("eczane") -> {
+                searchNearbyCategory("eczane", "Eczane", openMapTab = true)
+                "Yakındaki eczaneler aranıyor."
             }
             else -> {
                 val cleanedQuery = rawText
@@ -856,8 +1021,8 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
                     .replace(Regex("(?i)^en\\s+yakin\\s+"), "")
                     .trim()
                     .ifBlank { rawText.trim() }
-                searchAndRouteNearest(cleanedQuery, openMapTab = false)
-                "Türkiye'de \"$cleanedQuery\" için en yakın konum aranıyor ve rota başlatılıyor."
+                searchAndRouteNearest(cleanedQuery, openMapTab = true)
+                "\"$cleanedQuery\" için en yakın konum aranıyor ve rota başlatılıyor."
             }
         }
 

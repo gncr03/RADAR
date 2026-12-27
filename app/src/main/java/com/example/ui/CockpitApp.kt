@@ -1,6 +1,9 @@
 package com.example.ui
 
+import android.Manifest
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -34,11 +37,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.GpsFixed
+import androidx.compose.material.icons.rounded.GpsNotFixed
+import androidx.compose.material.icons.rounded.GpsOff
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Radar
-import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -59,6 +63,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -67,7 +72,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.CockpitTab
 import com.example.model.CockpitUiState
-import com.example.model.DrivingMode
+import com.example.model.GpsStatus
+import com.example.service.SpeedLocationManager
 import com.example.ui.components.VoiceCommandOverlay
 import com.example.ui.screens.CockpitHomeScreen
 import com.example.ui.screens.NavigationScreen
@@ -87,7 +93,49 @@ fun CockpitApp(
     viewModel: CockpitViewModel,
     isDarkActive: Boolean,
 ) {
+    val context = LocalContext.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { result ->
+        val granted = result[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            result[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (granted) viewModel.refreshLocationTracking()
+    }
+
+    val handleLocationAction: () -> Unit = {
+        when (state.gpsStatus) {
+            GpsStatus.PERMISSION_NEEDED -> {
+                locationPermissionLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.ACCESS_COARSE_LOCATION,
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                    )
+                )
+            }
+            GpsStatus.PROVIDER_OFF -> {
+                SpeedLocationManager.openLocationSettings(context)
+            }
+            else -> {
+                viewModel.refreshLocationTracking()
+            }
+        }
+    }
+
+    // Automatically request location permission on launch if not yet granted
+    var didAutoPromptLocation by remember { mutableStateOf(false) }
+    LaunchedEffect(state.gpsStatus) {
+        if (!didAutoPromptLocation && state.gpsStatus == GpsStatus.PERMISSION_NEEDED) {
+            didAutoPromptLocation = true
+            locationPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                )
+            )
+        }
+    }
 
     if (state.selectedTab != CockpitTab.COCKPIT && !state.voiceOverlayVisible) {
         BackHandler { viewModel.selectTab(CockpitTab.COCKPIT) }
@@ -117,6 +165,7 @@ fun CockpitApp(
                     state = state,
                     clockText = clockText,
                     isDarkActive = isDarkActive,
+                    onLocationAction = handleLocationAction,
                     viewModel = viewModel,
                 )
             } else {
@@ -124,6 +173,7 @@ fun CockpitApp(
                     state = state,
                     clockText = clockText,
                     isDarkActive = isDarkActive,
+                    onLocationAction = handleLocationAction,
                     viewModel = viewModel,
                 )
             }
@@ -171,6 +221,7 @@ private fun CompactPhoneLayout(
     state: CockpitUiState,
     clockText: String,
     isDarkActive: Boolean,
+    onLocationAction: () -> Unit,
     viewModel: CockpitViewModel,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
@@ -179,7 +230,7 @@ private fun CompactPhoneLayout(
             clockText = clockText,
             isDarkActive = isDarkActive,
             onToggleTheme = { viewModel.toggleThemeMode() },
-            onModeTap = { viewModel.selectTab(CockpitTab.SETTINGS) },
+            onGpsPillTap = onLocationAction,
             modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
         )
 
@@ -194,17 +245,26 @@ private fun CompactPhoneLayout(
                         state = state,
                         onToggleCameraMode = { viewModel.toggleCameraMode() },
                         onReportRadar = { viewModel.reportMobileRadar() },
-                        onAdjustSimSpeed = { viewModel.adjustSimSpeed(it) },
-                        onSetSimSpeed = { viewModel.setSimSpeed(it) },
                         onOpenTurkeyMap = { viewModel.selectTab(CockpitTab.NAVIGATION) },
+                        onOpenSearch = { viewModel.openSearchScreen() },
+                        onQuickPoiSearch = { query, label ->
+                            viewModel.searchNearbyCategory(query, label, openMapTab = true)
+                        },
+                        onStopNavigation = { viewModel.stopNavigation() },
+                        onRequestLocationAction = onLocationAction,
+                        onRecenterVehicle = { viewModel.recenterOnVehicle() },
                     )
                     CockpitTab.NAVIGATION -> NavigationScreen(
                         state = state,
+                        onSearchQueryChanged = { viewModel.onSearchQueryChanged(it) },
                         onSearchAndRouteNearest = { viewModel.searchAndRouteNearest(it) },
+                        onQuickPoiSearch = { query, label ->
+                            viewModel.searchNearbyCategory(query, label, openMapTab = false)
+                        },
                         onSelectGeocodedPlace = { viewModel.routeToGeocodedPlace(it) },
                         onClearSearchResults = { viewModel.clearSearchResults() },
                         onSelectDestination = { viewModel.selectDestination(it) },
-                        onSelectRoute = { viewModel.selectRouteAlternative(it) },
+                        onStopNavigation = { viewModel.stopNavigation() },
                         onFocusTurkey = { viewModel.focusTurkeyOverview() },
                         onRecenterVehicle = { viewModel.recenterOnVehicle() },
                         onGoToCockpit3D = { viewModel.selectTab(CockpitTab.COCKPIT) },
@@ -217,7 +277,7 @@ private fun CompactPhoneLayout(
                     )
                     CockpitTab.SETTINGS -> SettingsScreen(
                         state = state,
-                        onSetDrivingMode = { viewModel.setDrivingMode(it) },
+                        onRefreshGps = { viewModel.refreshLocationTracking() },
                         onUpdateSettings = { viewModel.updateSettings(it) },
                         onCheckUpdates = { viewModel.checkForUpdates(it) },
                     )
@@ -238,6 +298,7 @@ private fun WideHeadUnitLayout(
     state: CockpitUiState,
     clockText: String,
     isDarkActive: Boolean,
+    onLocationAction: () -> Unit,
     viewModel: CockpitViewModel,
 ) {
     Row(
@@ -309,19 +370,23 @@ private fun WideHeadUnitLayout(
                 clockText = clockText,
                 isDarkActive = isDarkActive,
                 onToggleTheme = { viewModel.toggleThemeMode() },
-                onModeTap = { viewModel.selectTab(CockpitTab.SETTINGS) },
+                onGpsPillTap = onLocationAction,
             )
 
-            // Persistent Widescreen Split: 3D Cockpit + Live Interactive Turkey Map!
             Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 Box(modifier = Modifier.weight(1.1f).fillMaxHeight()) {
                     CockpitHomeScreen(
                         state = state,
                         onToggleCameraMode = { viewModel.toggleCameraMode() },
                         onReportRadar = { viewModel.reportMobileRadar() },
-                        onAdjustSimSpeed = { viewModel.adjustSimSpeed(it) },
-                        onSetSimSpeed = { viewModel.setSimSpeed(it) },
                         onOpenTurkeyMap = { viewModel.selectTab(CockpitTab.NAVIGATION) },
+                        onOpenSearch = { viewModel.openSearchScreen() },
+                        onQuickPoiSearch = { query, label ->
+                            viewModel.searchNearbyCategory(query, label, openMapTab = true)
+                        },
+                        onStopNavigation = { viewModel.stopNavigation() },
+                        onRequestLocationAction = onLocationAction,
+                        onRecenterVehicle = { viewModel.recenterOnVehicle() },
                     )
                 }
 
@@ -333,11 +398,15 @@ private fun WideHeadUnitLayout(
                     when (state.selectedTab) {
                         CockpitTab.COCKPIT, CockpitTab.NAVIGATION -> NavigationScreen(
                             state = state,
+                            onSearchQueryChanged = { viewModel.onSearchQueryChanged(it) },
                             onSearchAndRouteNearest = { viewModel.searchAndRouteNearest(it) },
+                            onQuickPoiSearch = { query, label ->
+                                viewModel.searchNearbyCategory(query, label, openMapTab = false)
+                            },
                             onSelectGeocodedPlace = { viewModel.routeToGeocodedPlace(it) },
                             onClearSearchResults = { viewModel.clearSearchResults() },
                             onSelectDestination = { viewModel.selectDestination(it) },
-                            onSelectRoute = { viewModel.selectRouteAlternative(it) },
+                            onStopNavigation = { viewModel.stopNavigation() },
                             onFocusTurkey = { viewModel.focusTurkeyOverview() },
                             onRecenterVehicle = { viewModel.recenterOnVehicle() },
                             onGoToCockpit3D = { viewModel.selectTab(CockpitTab.COCKPIT) },
@@ -350,7 +419,7 @@ private fun WideHeadUnitLayout(
                         )
                         CockpitTab.SETTINGS -> SettingsScreen(
                             state = state,
-                            onSetDrivingMode = { viewModel.setDrivingMode(it) },
+                            onRefreshGps = { viewModel.refreshLocationTracking() },
                             onUpdateSettings = { viewModel.updateSettings(it) },
                             onCheckUpdates = { viewModel.checkForUpdates(it) },
                         )
@@ -367,11 +436,25 @@ private fun TopTelemetryStrip(
     clockText: String,
     isDarkActive: Boolean,
     onToggleTheme: () -> Unit,
-    onModeTap: () -> Unit,
+    onGpsPillTap: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = CockpitTheme.palette
-    val isLiveGps = state.drivingMode == DrivingMode.LIVE_GPS
+    val pillAccent = when (state.gpsStatus) {
+        GpsStatus.ACTIVE -> palette.safeAccent
+        GpsStatus.SEARCHING -> MaterialTheme.colorScheme.primary
+        GpsStatus.PERMISSION_NEEDED, GpsStatus.PROVIDER_OFF -> palette.cautionAccent
+    }
+    val pillBg = when (state.gpsStatus) {
+        GpsStatus.ACTIVE -> palette.safeContainer
+        GpsStatus.SEARCHING -> MaterialTheme.colorScheme.primaryContainer
+        GpsStatus.PERMISSION_NEEDED, GpsStatus.PROVIDER_OFF -> palette.cautionContainer
+    }
+    val pillIcon = when (state.gpsStatus) {
+        GpsStatus.ACTIVE -> Icons.Rounded.GpsFixed
+        GpsStatus.SEARCHING -> Icons.Rounded.GpsNotFixed
+        GpsStatus.PERMISSION_NEEDED, GpsStatus.PROVIDER_OFF -> Icons.Rounded.GpsOff
+    }
 
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -398,16 +481,13 @@ private fun TopTelemetryStrip(
                 )
                 Surface(
                     shape = CircleShape,
-                    color = if (isLiveGps) palette.safeContainer else palette.cautionContainer,
-                    border = BorderStroke(
-                        1.dp,
-                        if (isLiveGps) palette.safeAccent else palette.cautionAccent,
-                    ),
+                    color = pillBg,
+                    border = BorderStroke(1.dp, pillAccent),
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .height(32.dp)
-                        .testTag("mode_status_pill")
-                        .clickable(onClick = onModeTap),
+                        .testTag("gps_status_pill")
+                        .clickable(onClick = onGpsPillTap),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -415,16 +495,16 @@ private fun TopTelemetryStrip(
                         modifier = Modifier.padding(horizontal = 10.dp),
                     ) {
                         Icon(
-                            imageVector = if (isLiveGps) Icons.Rounded.GpsFixed else Icons.Rounded.Science,
+                            imageVector = pillIcon,
                             contentDescription = null,
-                            tint = if (isLiveGps) palette.safeAccent else palette.cautionAccent,
+                            tint = pillAccent,
                             modifier = Modifier.size(14.dp),
                         )
                         Text(
-                            text = if (isLiveGps) "CANLI GPS" else "SİMÜLASYON",
+                            text = state.gpsStatus.badgeLabel,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
-                            color = if (isLiveGps) palette.safeAccent else palette.cautionAccent,
+                            color = pillAccent,
                         )
                     }
                 }

@@ -52,18 +52,19 @@ import com.example.BuildConfig
 import com.example.model.CameraMode
 import com.example.model.CockpitSettings
 import com.example.model.CockpitUiState
-import com.example.model.DrivingMode
+import com.example.model.GpsStatus
 import com.example.model.SpeedUnit
 import com.example.model.ThemeMode
 import com.example.model.UpdateUiState
 import com.example.service.AppUpdateChecker
+import com.example.service.SpeedLocationManager
 import com.example.ui.theme.CockpitTheme
 import com.example.ui.theme.JetBrainsMonoFamily
 
 @Composable
 fun SettingsScreen(
     state: CockpitUiState,
-    onSetDrivingMode: (DrivingMode) -> Unit,
+    onRefreshGps: () -> Unit,
     onUpdateSettings: ((CockpitSettings) -> CockpitSettings) -> Unit,
     onCheckUpdates: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -99,7 +100,7 @@ fun SettingsScreen(
     ) { result ->
         val granted = result[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
             result[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-        if (granted) onSetDrivingMode(DrivingMode.LIVE_GPS)
+        if (granted) onRefreshGps()
     }
 
     LazyColumn(
@@ -283,46 +284,76 @@ fun SettingsScreen(
             }
         }
 
-        // Driving Source: Simulation vs Real GPS
+        // Live GPS Status & Current Location Diagnostics Card
         item {
-            SettingsCard(title = "Hız ve Konum Kaynağı") {
-                SegmentedChoiceRow(
-                    options = listOf(DrivingMode.SIMULATION to "Simülasyon", DrivingMode.LIVE_GPS to "Canlı GPS"),
-                    selected = state.drivingMode,
-                    onSelect = { mode ->
-                        if (mode == DrivingMode.LIVE_GPS) {
-                            val hasFine = ContextCompat.checkSelfPermission(
-                                context, Manifest.permission.ACCESS_FINE_LOCATION
-                            ) == PackageManager.PERMISSION_GRANTED
-                            val hasCoarse = ContextCompat.checkSelfPermission(
-                                context, Manifest.permission.ACCESS_COARSE_LOCATION
-                            ) == PackageManager.PERMISSION_GRANTED
-                            if (hasFine || hasCoarse) {
-                                onSetDrivingMode(DrivingMode.LIVE_GPS)
-                            } else {
-                                locationLauncher.launch(
-                                    arrayOf(
-                                        Manifest.permission.ACCESS_COARSE_LOCATION,
-                                        Manifest.permission.ACCESS_FINE_LOCATION,
-                                    )
-                                )
-                            }
-                        } else {
-                            onSetDrivingMode(DrivingMode.SIMULATION)
-                        }
+            SettingsCard(title = "Canlı GPS ve Konum") {
+                Text(
+                    text = "Durum: ${state.gpsStatusText}",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = when (state.gpsStatus) {
+                        GpsStatus.ACTIVE -> palette.safeAccent
+                        GpsStatus.SEARCHING -> MaterialTheme.colorScheme.primary
+                        else -> palette.cautionAccent
                     },
                 )
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = if (state.drivingMode == DrivingMode.LIVE_GPS) {
-                        "Durum: ${state.gpsStatusText} · ${state.gpsCoordinates}"
-                    } else {
-                        "İç mekân ve güvenli test için demo sürüş simülasyonu aktif."
-                    },
+                    text = "${state.currentAddress.title} · ${state.currentAddress.subtitle}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = state.gpsCoordinates,
                     fontFamily = JetBrainsMonoFamily,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (state.gpsStatus == GpsStatus.PERMISSION_NEEDED) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Button(
+                        onClick = {
+                            locationLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                )
+                            )
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("settings_grant_gps_button"),
+                    ) {
+                        Text("Konum İznini Ver", fontWeight = FontWeight.Bold)
+                    }
+                } else if (state.gpsStatus == GpsStatus.PROVIDER_OFF) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Button(
+                        onClick = { SpeedLocationManager.openLocationSettings(context) },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("settings_open_location_button"),
+                    ) {
+                        Text("Cihaz Konum Ayarlarını Aç", fontWeight = FontWeight.Bold)
+                    }
+                } else {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = onRefreshGps,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("settings_refresh_gps_button"),
+                    ) {
+                        Text("GPS Bağlantısını Yenile")
+                    }
+                }
             }
         }
 

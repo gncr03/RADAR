@@ -33,11 +33,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.CameraAlt
-import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.TurnLeft
 import androidx.compose.material.icons.rounded.TurnRight
@@ -577,94 +575,4 @@ fun OverspeedEdgeGlow(
                 shape = RectangleShape,
             ),
     )
-}
-
-/**
- * Large touch-target Simulation speed control bar so drivers/testers can safely preview
- * speed limit changes, radar approaches, and overspeed warnings without leaving the bench.
- */
-@Composable
-fun SimulationSpeedControls(
-    currentTargetKmh: Float,
-    onAdjust: (Float) -> Unit,
-    onSetPreset: (Float) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val palette = CockpitTheme.palette
-    Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = palette.glassSurface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
-        modifier = modifier,
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-        ) {
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("sim_speed_down")
-                    .clickable { onAdjust(-10f) },
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.Remove,
-                        contentDescription = "Simülasyon hızını azalt",
-                        tint = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-            }
-
-            listOf(50f, 90f, 130f).forEach { preset ->
-                val selected = kotlin.math.abs(currentTargetKmh - preset) < 8f
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (selected) {
-                        if (preset >= 120f) palette.alertAccent else MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHigh
-                    },
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("sim_preset_${preset.toInt()}")
-                        .clickable { onSetPreset(preset) },
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier.padding(horizontal = 12.dp),
-                    ) {
-                        Text(
-                            text = "${preset.toInt()}",
-                            fontFamily = JetBrainsMonoFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            color = if (selected) MaterialTheme.colorScheme.onPrimary
-                            else MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
-            }
-
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("sim_speed_up")
-                    .clickable { onAdjust(10f) },
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = "Simülasyon hızını artır",
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                }
-            }
-        }
-    }
 }

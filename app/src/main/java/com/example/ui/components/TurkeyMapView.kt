@@ -176,18 +176,28 @@ fun TurkeyMapView(
     }
 
     // Update polyline ONLY when route actually changes (zero per-frame rebuild!)
-    LaunchedEffect(state.routeVersion, state.routePolyline) {
+    LaunchedEffect(state.routeVersion, state.routePolyline, state.isNavigating) {
         if (lastAppliedRouteVersion != state.routeVersion) {
             lastAppliedRouteVersion = state.routeVersion
-            val geoPts = state.routePolyline.map { GeoPoint(it.lat, it.lon) }
-            mapHolder.glowLine.setPoints(geoPts)
-            mapHolder.mainLine.setPoints(geoPts)
-            state.activeDestination?.let { dest ->
-                mapHolder.destMarker.position = GeoPoint(dest.lat, dest.lon)
-                mapHolder.destMarker.title = dest.name
-                mapHolder.destMarker.snippet =
-                    "${dest.subtitle} · ${String.format(Locale.US, "%.1f km", state.remainingDistanceKm)}"
-                mapHolder.destMarker.isEnabled = true
+            if (state.isNavigating && state.routePolyline.size >= 2) {
+                val geoPts = state.routePolyline.map { GeoPoint(it.lat, it.lon) }
+                mapHolder.glowLine.setPoints(geoPts)
+                mapHolder.mainLine.setPoints(geoPts)
+                mapHolder.glowLine.isVisible = true
+                mapHolder.mainLine.isVisible = true
+                state.activeDestination?.let { dest ->
+                    mapHolder.destMarker.position = GeoPoint(dest.lat, dest.lon)
+                    mapHolder.destMarker.title = dest.name
+                    mapHolder.destMarker.snippet =
+                        "${dest.subtitle} · ${String.format(Locale.US, "%.1f km", state.remainingDistanceKm)}"
+                    mapHolder.destMarker.isEnabled = true
+                }
+            } else {
+                mapHolder.glowLine.setPoints(emptyList())
+                mapHolder.mainLine.setPoints(emptyList())
+                mapHolder.glowLine.isVisible = false
+                mapHolder.mainLine.isVisible = false
+                mapHolder.destMarker.isEnabled = false
             }
             mapHolder.mapView.invalidate()
         }

@@ -7,9 +7,11 @@ enum class CockpitTab(val label: String) {
     SETTINGS("Ayarlar"),
 }
 
-enum class DrivingMode {
-    SIMULATION,
-    LIVE_GPS,
+enum class GpsStatus(val badgeLabel: String) {
+    PERMISSION_NEEDED("İZİN GEREKLİ"),
+    PROVIDER_OFF("GPS KAPALI"),
+    SEARCHING("GPS ARANIYOR"),
+    ACTIVE("GPS AKTİF"),
 }
 
 enum class CameraMode {
@@ -60,6 +62,16 @@ data class GeocodedPlace(
     val lon: Double,
     val distanceKm: Double,
     val fromOnlineSearch: Boolean = true,
+    val category: String = "place",
+)
+
+data class CurrentAddressInfo(
+    val title: String = "Konum belirleniyor…",
+    val subtitle: String = "GPS sinyali bekleniyor",
+    val road: String = "",
+    val district: String = "",
+    val city: String = "",
+    val isOnline: Boolean = false,
 )
 
 data class RadarPoint(
@@ -67,18 +79,9 @@ data class RadarPoint(
     val title: String,
     val type: RadarType,
     val speedLimitKmh: Int,
-    val roadPositionMeters: Float,
-    val laneOffset: Float = 0.85f,
-    val lat: Double = 41.015,
-    val lon: Double = 28.995,
+    val lat: Double,
+    val lon: Double,
     val userReported: Boolean = false,
-)
-
-data class SpeedZone(
-    val startMeters: Float,
-    val endMeters: Float,
-    val limitKmh: Int,
-    val roadName: String,
 )
 
 data class RouteAlternative(
@@ -152,42 +155,43 @@ data class UpcomingRadarUi(
 
 data class CockpitUiState(
     val selectedTab: CockpitTab = CockpitTab.COCKPIT,
-    val drivingMode: DrivingMode = DrivingMode.SIMULATION,
-    val gpsActive: Boolean = false,
-    val gpsStatusText: String = "Hazır",
-    val currentLat: Double = 41.0082,
-    val currentLon: Double = 28.9784,
-    val gpsCoordinates: String = "41.0082° K, 28.9784° D",
-    val currentSpeedKmh: Float = 66f,
-    val targetSimSpeedKmh: Float = 66f,
-    val speedLimitKmh: Int = 70,
-    val nextSpeedLimitKmh: Int? = 50,
-    val nextSpeedLimitDistanceM: Int? = 320,
-    val nextSpeedLimitRoadName: String? = "Bağdat Caddesi",
+    val gpsStatus: GpsStatus = GpsStatus.SEARCHING,
+    val gpsStatusText: String = "GPS aranıyor…",
+    val hasLocationFix: Boolean = false,
+    val gpsAccuracyMeters: Float? = null,
+    val altitudeMeters: Double? = null,
+    val currentLat: Double = 39.9208,
+    val currentLon: Double = 32.8541,
+    val gpsCoordinates: String = "Konum bekleniyor",
+    val currentAddress: CurrentAddressInfo = CurrentAddressInfo(),
+    val isResolvingAddress: Boolean = false,
+    val currentSpeedKmh: Float = 0f,
+    val speedLimitKmh: Int = 50,
+    val nextSpeedLimitKmh: Int? = null,
+    val nextSpeedLimitDistanceM: Int? = null,
+    val nextSpeedLimitRoadName: String? = null,
     val roadProgressMeters: Float = 0f,
-    val headingDegrees: Float = 90f,
-    val roadCurve: Float = 0f,
-    val currentRoadName: String = "Boğaziçi Bulvarı",
-    val currentManeuverText: String = "Düz devam et",
+    val headingDegrees: Float = 0f,
+    val currentRoadName: String = "",
+    val currentManeuverText: String = "Rotaya devam et",
     val nextLaneHint: Int = 0, // -1 left, 0 straight, 1 right
     val isRightTurnNext: Boolean = true,
     val alertLevel: AlertLevel = AlertLevel.NORMAL,
     val nearestRadar: UpcomingRadarUi? = null,
     val upcomingRadars: List<UpcomingRadarUi> = emptyList(),
-    val averageCorridorSpeedKmh: Float? = null,
-    val corridorProgress: Float = 0f,
-    val overspeedDurationSec: Float = 0f,
     val alertBannerMessage: String? = null,
+    val isNavigating: Boolean = false,
     val activeDestination: NavigationDestination? = null,
     val routePolyline: List<LatLon> = emptyList(),
     val routeSteps: List<RouteStep> = emptyList(),
     val routeVersion: Int = 0,
     val radarVersion: Int = 0,
-    val remainingDistanceKm: Float = 8.4f,
-    val etaMinutes: Int = 16,
-    val maneuverDistanceM: Int = 380,
+    val remainingDistanceKm: Float = 0f,
+    val etaMinutes: Int = 0,
+    val maneuverDistanceM: Int = 0,
     val routeAlternatives: List<RouteAlternative> = emptyList(),
     val selectedRouteId: String = "fast",
+    val searchQuery: String = "",
     val searchResults: List<GeocodedPlace> = emptyList(),
     val isSearchingAddress: Boolean = false,
     val isCalculatingRoute: Boolean = false,

@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import com.example.model.CockpitSettings
 import com.example.model.CockpitUiState
 import com.example.model.RadarType
+import com.example.service.TurkeyGeoService
 import com.example.ui.components.SpeedLimitSign3D
 import com.example.ui.theme.CockpitTheme
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -105,7 +106,7 @@ fun RadarAlertsScreen(
                             Spacer(modifier = Modifier.height(4.dp))
                             if (nearest != null) {
                                 Text(
-                                    text = "${nearest.distanceMeters} m · ${nearest.radar.type.label}",
+                                    text = "${TurkeyGeoService.formatDistance(nearest.distanceMeters / 1000.0)} · ${nearest.radar.type.label}",
                                     fontFamily = JetBrainsMonoFamily,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -118,47 +119,6 @@ fun RadarAlertsScreen(
                             isOverspeed = state.isOverspeed,
                             sizeDp = 76.dp,
                         )
-                    }
-
-                    // Average Speed Corridor Progress
-                    state.averageCorridorSpeedKmh?.let { avg ->
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Row(
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text(
-                                        text = "ORTALAMA HIZ KORİDORU",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                    Text(
-                                        text = "${avg.toInt()} ${state.settings.speedUnit.label}",
-                                        fontFamily = SpaceGroteskFamily,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 18.sp,
-                                        color = if (avg > state.speedLimitKmh) palette.alertAccent
-                                        else palette.safeAccent,
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(6.dp))
-                                LinearProgressIndicator(
-                                    progress = { state.corridorProgress },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(8.dp)
-                                        .clip(CircleShape),
-                                    color = if (avg > state.speedLimitKmh) palette.alertAccent
-                                    else MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                        }
                     }
 
                     Spacer(modifier = Modifier.height(16.dp))
@@ -178,7 +138,7 @@ fun RadarAlertsScreen(
                         Icon(imageVector = Icons.Rounded.AddAlert, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Mobil Radar Bildir (+440 m)",
+                            text = "Konumuma Mobil Radar Bildir",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                         )
@@ -279,7 +239,7 @@ fun RadarAlertsScreen(
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
-                            text = "${item.distanceMeters} m",
+                            text = TurkeyGeoService.formatDistance(item.distanceMeters / 1000.0),
                             fontFamily = SpaceGroteskFamily,
                             fontWeight = FontWeight.Bold,
                             fontSize = 18.sp,
