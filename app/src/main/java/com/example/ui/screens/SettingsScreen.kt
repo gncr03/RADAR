@@ -30,6 +30,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -67,6 +68,8 @@ fun SettingsScreen(
     onRefreshGps: () -> Unit,
     onUpdateSettings: ((CockpitSettings) -> CockpitSettings) -> Unit,
     onCheckUpdates: (String) -> Unit,
+    onStartUpdateDownload: () -> Unit,
+    onInstallDownloadedApk: (apkPath: String, tagName: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -158,10 +161,18 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(10.dp))
 
                 SettingsToggleRow(
-                    label = "Açılışta güncellemeyi otomatik kontrol et",
+                    label = "Arka planda güncellemeyi otomatik kontrol et",
                     checked = state.settings.autoCheckUpdates,
                     onCheckedChange = { checked ->
                         onUpdateSettings { it.copy(autoCheckUpdates = checked) }
+                    },
+                )
+
+                SettingsToggleRow(
+                    label = "Yeni sürümü otomatik indir ve yüklemeye hazırla",
+                    checked = state.settings.autoDownloadUpdates,
+                    onCheckedChange = { checked ->
+                        onUpdateSettings { it.copy(autoDownloadUpdates = checked) }
                     },
                 )
 
@@ -181,6 +192,22 @@ fun SettingsScreen(
                     }
                 }
 
+                if (!AppUpdateChecker.canRequestPackageInstalls(context)) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = { AppUpdateChecker.openInstallPermissionSettings(context) },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("enable_install_permission_button"),
+                    ) {
+                        Icon(imageVector = Icons.Rounded.SystemUpdate, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Üzerine Yükleme İznini Aç")
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(10.dp))
 
                 Button(
@@ -189,7 +216,7 @@ fun SettingsScreen(
                         onUpdateSettings { it.copy(githubRepo = trimmed) }
                         onCheckUpdates(trimmed)
                     },
-                    enabled = state.updateState !is UpdateUiState.Checking,
+                    enabled = state.updateState !is UpdateUiState.Checking && state.updateState !is UpdateUiState.Downloading,
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -211,7 +238,7 @@ fun SettingsScreen(
                     }
                 }
 
-                // Status Feedback & Compliant Browser Download Button
+                // Live Update Download / Direct In-Place Overwrite Install States
                 when (val us = state.updateState) {
                     is UpdateUiState.Available -> {
                         Spacer(modifier = Modifier.height(12.dp))
@@ -236,10 +263,11 @@ fun SettingsScreen(
                                 )
                                 Spacer(modifier = Modifier.height(10.dp))
                                 Button(
-                                    onClick = { AppUpdateChecker.openDownloadInBrowser(context, us.downloadUrl) },
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = palette.safeAccent,
-                                    ),
+                                    onClick = {
+                                        if (us.isApkDirectAsset) onStartUpdateDownload()
+                                        else AppUpdateChecker.openDownloadInBrowser(context, us.downloadUrl)
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = palette.safeAccent),
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -248,7 +276,114 @@ fun SettingsScreen(
                                 ) {
                                     Icon(imageVector = Icons.Rounded.Download, contentDescription = null)
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("APK İndir ve Üzerine Yükle", fontWeight = FontWeight.Bold)
+                                    Text("İndir ve Üzerine Yükle", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                    is UpdateUiState.Downloading -> {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Row(
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = "İndiriliyor: ${us.tagName}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        text = "%${us.progressPercent}",
+                                        fontFamily = JetBrainsMonoFamily,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
+                                LinearProgressIndicator(
+                                    progress = { us.progressPercent / 100f },
+                                    modifier = Modifier.fillMaxWidth().height(8.dp),
+                                )
+                            }
+                        }
+                    }
+                    is UpdateUiState.ReadyToInstall -> {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = palette.safeContainer,
+                            border = BorderStroke(1.5.dp, palette.safeAccent),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Text(
+                                    text = "İndirme tamamlandı: ${us.tagName}",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.safeAccent,
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "Eski uygulama ve verileriniz silinmeden doğrudan üzerine kurulacaktır.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Button(
+                                    onClick = { onInstallDownloadedApk(us.apkPath, us.tagName) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = palette.safeAccent),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(50.dp)
+                                        .testTag("install_ready_update_button"),
+                                ) {
+                                    Icon(imageVector = Icons.Rounded.SystemUpdate, contentDescription = null)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Şimdi Üzerine Yükle", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                    is UpdateUiState.NeedsInstallPermission -> {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = palette.cautionContainer,
+                            border = BorderStroke(1.5.dp, palette.cautionAccent),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Text(
+                                    text = "Kurulum İzni Gerekli (${us.tagName})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.cautionAccent,
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "APK indirildi. Uygulamayı kaldırmadan güncellemek için \"Bu kaynaktan izin ver\" ayarını açın.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Button(
+                                    onClick = { onInstallDownloadedApk(us.apkPath, us.tagName) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = palette.cautionAccent),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(50.dp)
+                                        .testTag("grant_install_and_update_button"),
+                                ) {
+                                    Text("İzin Ver ve Üzerine Yükle", fontWeight = FontWeight.Bold)
                                 }
                             }
                         }

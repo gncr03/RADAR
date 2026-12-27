@@ -26,9 +26,12 @@ import com.example.model.UpdateUiState
 import com.example.model.VoiceUiState
 import com.example.service.AppUpdateChecker
 import com.example.service.GpsReading
+import com.example.service.ReleaseInfo
 import com.example.service.SpeedLocationManager
 import com.example.service.TurkeyGeoService
+import com.example.service.UpdateCheckJobService
 import com.example.service.VoiceAndAlertManager
+import java.io.File
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -93,14 +96,21 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
     private var autocompleteJob: Job? = null
     private var reverseGeoJob: Job? = null
     private var routeJob: Job? = null
+    private var updateDownloadJob: Job? = null
+    private var latestReleaseInfo: ReleaseInfo? = null
 
     init {
         viewModelScope.launch {
             prefs.settingsFlow.collect { saved ->
                 _uiState.update { it.copy(settings = saved) }
-                if (!didAutoCheckUpdates && saved.autoCheckUpdates && saved.githubRepo.isNotBlank()) {
-                    didAutoCheckUpdates = true
-                    checkForUpdates(saved.githubRepo, silentIfUpToDate = true)
+                if (saved.autoCheckUpdates && saved.githubRepo.isNotBlank()) {
+                    UpdateCheckJobService.schedule(getApplication())
+                    if (!didAutoCheckUpdates) {
+                        didAutoCheckUpdates = true
+                        checkForUpdates(saved.githubRepo, silentIfUpToDate = true)
+                    }
+                } else {
+                    UpdateCheckJobService.cancel(getApplication())
                 }
             }
         }
@@ -835,7 +845,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
         updateSettings { it.copy(speedUnit = unit) }
     }
 
-    // --- GitHub Release Update Checker (Creator Program-compliant) ---
+    // --- GitHub Release Auto-Update Downloader & Overwrite Installer ---
 
     fun checkForUpdates(
         repoOverride: String? = null,
@@ -859,17 +869,24 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
             val result = AppUpdateChecker.checkLatestRelease(repo)
             result.onSuccess { release ->
                 if (release.isNewer) {
+                    latestReleaseInfo = release
                     _uiState.update {
                         it.copy(
                             updateState = UpdateUiState.Available(
                                 tagName = release.tagName,
                                 notes = release.notes,
                                 downloadUrl = release.downloadUrl,
+                                isApkDirectAsset = release.isApkDirectAsset,
                             )
                         )
                     }
-                    AppUpdateChecker.postUpdateNotification(getApplication(), release)
-                    showToast("Yeni güncelleme hazır: ${release.tagName}")
+                    AppUpdateChecker.postUpdateAvailableNotification(getApplication(), release)
+                    showToast("Yeni güncelleme bulundu: ${release.tagName}")
+
+                    // Automatically download the APK when enabled so user only taps "Güncelle"
+                    if (release.isApkDirectAsset && _uiState.value.settings.autoDownloadUpdates) {
+                        downloadAndInstallUpdate(release, autoLaunchInstaller = true)
+                    }
                 } else {
                     _uiState.update {
                         it.copy(
@@ -894,6 +911,103 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
         }
+    }
+
+    fun startUpdateDownload() {
+        val release = latestReleaseInfo
+        if (release != null) {
+            downloadAndInstallUpdate(release, autoLaunchInstaller = true)
+        } else {
+            checkForUpdates(silentIfUpToDate = false)
+        }
+    }
+
+    private fun downloadAndInstallUpdate(
+        release: ReleaseInfo,
+        autoLaunchInstaller: Boolean,
+    ) {
+        updateDownloadJob?.cancel()
+        _uiState.update {
+            it.copy(updateState = UpdateUiState.Downloading(release.tagName, 0))
+        }
+        updateDownloadJob = viewModelScope.launch {
+            val result = AppUpdateChecker.downloadApk(
+                context = getApplication(),
+                release = release,
+                onProgress = { pct ->
+                    _uiState.update {
+                        it.copy(updateState = UpdateUiState.Downloading(release.tagName, pct))
+                    }
+                },
+            )
+            result.onSuccess { apkFile ->
+                AppUpdateChecker.postReadyToInstallNotification(getApplication(), release.tagName, apkFile)
+                val canInstall = AppUpdateChecker.canRequestPackageInstalls(getApplication())
+                if (!canInstall) {
+                    _uiState.update {
+                        it.copy(
+                            updateState = UpdateUiState.NeedsInstallPermission(
+                                tagName = release.tagName,
+                                apkPath = apkFile.absolutePath,
+                            )
+                        )
+                    }
+                    showToast("İndirme tamamlandı. Üzerine yüklemek için kurulum izni verin.")
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            updateState = UpdateUiState.ReadyToInstall(
+                                tagName = release.tagName,
+                                notes = release.notes,
+                                apkPath = apkFile.absolutePath,
+                            )
+                        )
+                    }
+                    if (autoLaunchInstaller) {
+                        val launched = AppUpdateChecker.launchApkInstaller(getApplication(), apkFile)
+                        if (launched) {
+                            showToast("Güncelleme başlatıldı: Eski uygulama silinmeden üzerine yüklenecek.")
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        updateState = UpdateUiState.Error(
+                            err.message ?: "APK indirilirken hata oluştu."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun installDownloadedApk(apkPath: String, tagName: String) {
+        val file = File(apkPath)
+        if (!file.exists()) {
+            startUpdateDownload()
+            return
+        }
+        if (!AppUpdateChecker.canRequestPackageInstalls(getApplication())) {
+            _uiState.update {
+                it.copy(updateState = UpdateUiState.NeedsInstallPermission(tagName, apkPath))
+            }
+            AppUpdateChecker.openInstallPermissionSettings(getApplication())
+            showToast("Kurulum iznini açıp tekrar 'Şimdi Yükle'ye dokunun.")
+            return
+        }
+        val ok = AppUpdateChecker.launchApkInstaller(getApplication(), file)
+        if (ok) {
+            showToast("Üzerine yükleme ekranı açıldı.")
+        } else {
+            _uiState.update {
+                it.copy(updateState = UpdateUiState.Error("Yükleyici açılamadı. Dosyayı tekrar indirin."))
+            }
+        }
+    }
+
+    fun dismissUpdatePrompt() {
+        _uiState.update { it.copy(updateState = UpdateUiState.Idle) }
     }
 
     // --- Hands-Free Voice Command Actions ---

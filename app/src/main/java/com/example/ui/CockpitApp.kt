@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.GpsFixed
@@ -44,8 +45,11 @@ import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -73,6 +77,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.CockpitTab
 import com.example.model.CockpitUiState
 import com.example.model.GpsStatus
+import com.example.model.UpdateUiState
 import com.example.service.SpeedLocationManager
 import com.example.ui.components.VoiceCommandOverlay
 import com.example.ui.screens.CockpitHomeScreen
@@ -204,6 +209,18 @@ fun CockpitApp(
             }
         }
 
+        // Floating In-App Auto-Update Banner (visible on any screen when a release is downloading or ready)
+        FloatingUpdateBanner(
+            updateState = state.updateState,
+            onDownload = { viewModel.startUpdateDownload() },
+            onInstall = { path, tag -> viewModel.installDownloadedApk(path, tag) },
+            onDismiss = { viewModel.dismissUpdatePrompt() },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(top = 56.dp, start = 14.dp, end = 14.dp),
+        )
+
         // Hands-free Voice Command Overlay
         VoiceCommandOverlay(
             visible = state.voiceOverlayVisible,
@@ -280,6 +297,8 @@ private fun CompactPhoneLayout(
                         onRefreshGps = { viewModel.refreshLocationTracking() },
                         onUpdateSettings = { viewModel.updateSettings(it) },
                         onCheckUpdates = { viewModel.checkForUpdates(it) },
+                        onStartUpdateDownload = { viewModel.startUpdateDownload() },
+                        onInstallDownloadedApk = { path, tag -> viewModel.installDownloadedApk(path, tag) },
                     )
                 }
             }
@@ -422,6 +441,8 @@ private fun WideHeadUnitLayout(
                             onRefreshGps = { viewModel.refreshLocationTracking() },
                             onUpdateSettings = { viewModel.updateSettings(it) },
                             onCheckUpdates = { viewModel.checkForUpdates(it) },
+                            onStartUpdateDownload = { viewModel.startUpdateDownload() },
+                            onInstallDownloadedApk = { path, tag -> viewModel.installDownloadedApk(path, tag) },
                         )
                     }
                 }
@@ -664,6 +685,136 @@ private fun tabIcon(tab: CockpitTab): ImageVector = when (tab) {
     CockpitTab.NAVIGATION -> Icons.Rounded.Map
     CockpitTab.RADAR -> Icons.Rounded.Radar
     CockpitTab.SETTINGS -> Icons.Rounded.Settings
+}
+
+@Composable
+private fun FloatingUpdateBanner(
+    updateState: UpdateUiState,
+    onDownload: () -> Unit,
+    onInstall: (apkPath: String, tagName: String) -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = CockpitTheme.palette
+    val shouldShow = updateState is UpdateUiState.Downloading ||
+        updateState is UpdateUiState.ReadyToInstall ||
+        updateState is UpdateUiState.NeedsInstallPermission
+
+    AnimatedVisibility(
+        visible = shouldShow,
+        enter = slideInVertically { -it } + fadeIn(),
+        exit = slideOutVertically { -it } + fadeOut(),
+        modifier = modifier,
+    ) {
+        val accent = when (updateState) {
+            is UpdateUiState.NeedsInstallPermission -> palette.cautionAccent
+            is UpdateUiState.ReadyToInstall -> palette.safeAccent
+            else -> MaterialTheme.colorScheme.primary
+        }
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = palette.glassSurface,
+            border = BorderStroke(1.5.dp, accent),
+            shadowElevation = 16.dp,
+            modifier = Modifier.fillMaxWidth().testTag("floating_update_banner"),
+        ) {
+            Column(modifier = Modifier.padding(12.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SystemUpdate,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(24.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        when (updateState) {
+                            is UpdateUiState.Downloading -> {
+                                Text(
+                                    text = "Güncelleme indiriliyor: ${updateState.tagName} (%${updateState.progressPercent})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                LinearProgressIndicator(
+                                    progress = { updateState.progressPercent / 100f },
+                                    modifier = Modifier.fillMaxWidth().height(6.dp),
+                                )
+                            }
+                            is UpdateUiState.ReadyToInstall -> {
+                                Text(
+                                    text = "Güncelleme hazır (${updateState.tagName})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.safeAccent,
+                                )
+                                Text(
+                                    text = "Kaldırmadan üzerine yüklemek için dokunun.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            is UpdateUiState.NeedsInstallPermission -> {
+                                Text(
+                                    text = "İzin verip güncelleyin (${updateState.tagName})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.cautionAccent,
+                                )
+                                Text(
+                                    text = "Üzerine yükleme iznini açmanız gerekiyor.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            else -> Unit
+                        }
+                    }
+                    when (updateState) {
+                        is UpdateUiState.ReadyToInstall -> {
+                            Button(
+                                onClick = { onInstall(updateState.apkPath, updateState.tagName) },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.height(48.dp),
+                            ) {
+                                Text("Yükle", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        is UpdateUiState.NeedsInstallPermission -> {
+                            Button(
+                                onClick = { onInstall(updateState.apkPath, updateState.tagName) },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.height(48.dp),
+                            ) {
+                                Text("İzin Ver", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        is UpdateUiState.Available -> {
+                            Button(
+                                onClick = onDownload,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.height(48.dp),
+                            ) {
+                                Text("İndir", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        else -> Unit
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Kapat",
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 private fun currentClock(): String =

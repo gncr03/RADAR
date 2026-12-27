@@ -30,6 +30,7 @@ class CockpitPreferences(private val context: Context) {
         val CAMERA_MODE = stringPreferencesKey("camera_mode")
         val GITHUB_REPO = stringPreferencesKey("github_repo")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
+        val AUTO_DOWNLOAD_UPDATES = booleanPreferencesKey("auto_download_updates")
     }
 
     val settingsFlow: Flow<CockpitSettings> = context.cockpitDataStore.data
@@ -55,6 +56,7 @@ class CockpitPreferences(private val context: Context) {
                 }.getOrDefault(CameraMode.PERSPECTIVE_3D),
                 githubRepo = prefs[Keys.GITHUB_REPO] ?: "",
                 autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
+                autoDownloadUpdates = prefs[Keys.AUTO_DOWNLOAD_UPDATES] ?: true,
             )
         }
 
@@ -70,6 +72,7 @@ class CockpitPreferences(private val context: Context) {
             prefs[Keys.CAMERA_MODE] = settings.cameraMode.name
             prefs[Keys.GITHUB_REPO] = settings.githubRepo
             prefs[Keys.AUTO_CHECK_UPDATES] = settings.autoCheckUpdates
+            prefs[Keys.AUTO_DOWNLOAD_UPDATES] = settings.autoDownloadUpdates
         }
     }
 }

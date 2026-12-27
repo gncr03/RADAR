@@ -130,6 +130,20 @@ sealed interface UpdateUiState {
         val tagName: String,
         val notes: String,
         val downloadUrl: String,
+        val isApkDirectAsset: Boolean = true,
+    ) : UpdateUiState
+    data class Downloading(
+        val tagName: String,
+        val progressPercent: Int,
+    ) : UpdateUiState
+    data class ReadyToInstall(
+        val tagName: String,
+        val notes: String,
+        val apkPath: String,
+    ) : UpdateUiState
+    data class NeedsInstallPermission(
+        val tagName: String,
+        val apkPath: String,
     ) : UpdateUiState
     data class UpToDate(val versionLabel: String) : UpdateUiState
     data class Error(val message: String) : UpdateUiState
@@ -146,6 +160,7 @@ data class CockpitSettings(
     val cameraMode: CameraMode = CameraMode.PERSPECTIVE_3D,
     val githubRepo: String = "",
     val autoCheckUpdates: Boolean = true,
+    val autoDownloadUpdates: Boolean = true,
 )
 
 data class UpcomingRadarUi(
