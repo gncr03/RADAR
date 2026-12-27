@@ -1,0 +1,6 @@
+{
+  "name": "VeloDrive",
+  "description": "3D araç navigasyonu, Türkiye haritaları, en yakın adres bulma ve yönlendirme, radar uyarısı, hız limiti takibi ve eller serbest sesli komut kokpiti",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

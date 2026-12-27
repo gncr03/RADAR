@@ -1,0 +1,670 @@
+package com.example.ui.components
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.TurnLeft
+import androidx.compose.material.icons.rounded.TurnRight
+import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.model.AlertLevel
+import com.example.model.CockpitUiState
+import com.example.ui.theme.CockpitTheme
+import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.SpaceGroteskFamily
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+/**
+ * 3D sculpted arc speedometer gauge with metallic bezel, glowing arc sweep,
+ * tick marks, and animated overspeed alert response.
+ */
+@Composable
+fun Speedometer3DGauge(
+    speed: Int,
+    speedLimit: Int,
+    unitLabel: String,
+    alertLevel: AlertLevel,
+    modifier: Modifier = Modifier,
+    sizeDp: Dp = 152.dp,
+) {
+    val palette = CockpitTheme.palette
+    val maxScale = 180f
+    val animatedProgress by animateFloatAsState(
+        targetValue = (speed / maxScale).coerceIn(0f, 1f),
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 220f),
+        label = "speed_arc",
+    )
+    val limitRatio = (speedLimit / maxScale).coerceIn(0f, 1f)
+
+    val arcColor by animateColorAsState(
+        targetValue = when (alertLevel) {
+            AlertLevel.OVERSPEED -> palette.alertAccent
+            AlertLevel.APPROACHING_RADAR -> palette.cautionAccent
+            AlertLevel.NORMAL -> palette.navRibbon
+        },
+        animationSpec = tween(250),
+        label = "speed_color",
+    )
+
+    val infinite = rememberInfiniteTransition(label = "overspeed_pulse")
+    val pulse by infinite.animateFloat(
+        initialValue = 1f,
+        targetValue = if (alertLevel == AlertLevel.OVERSPEED) 1.05f else 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(420, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "gauge_scale",
+    )
+
+    val surfaceColor = palette.glassSurface
+    val trackColor = if (palette.isDark) Color(0xFF1F2D45) else Color(0xFFCBD8E8)
+    val tickColor = if (palette.isDark) Color(0x55E2EEFF) else Color(0x550F172A)
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(sizeDp)
+            .graphicsLayer {
+                scaleX = pulse
+                scaleY = pulse
+                shadowElevation = if (palette.isDark) 20f else 14f
+                shape = CircleShape
+                clip = false
+            }
+            .background(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        surfaceColor,
+                        if (palette.isDark) Color(0xEE070B13) else Color(0xF5EBF1F8),
+                    ),
+                ),
+                shape = CircleShape,
+            )
+            .border(
+                width = if (alertLevel == AlertLevel.OVERSPEED) 2.5.dp else 1.5.dp,
+                color = arcColor.copy(alpha = if (alertLevel == AlertLevel.OVERSPEED) 0.9f else 0.45f),
+                shape = CircleShape,
+            ),
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize().padding(10.dp)) {
+            val startAngle = 140f
+            val totalSweep = 260f
+            val strokeW = size.minDimension * 0.088f
+            val arcSize = Size(size.width - strokeW, size.height - strokeW)
+            val topLeft = Offset(strokeW / 2f, strokeW / 2f)
+
+            drawArc(
+                color = arcColor.copy(alpha = 0.24f),
+                startAngle = startAngle,
+                sweepAngle = totalSweep * animatedProgress,
+                useCenter = false,
+                topLeft = topLeft,
+                size = arcSize,
+                style = Stroke(width = strokeW * 1.9f, cap = StrokeCap.Round),
+            )
+            drawArc(
+                color = trackColor,
+                startAngle = startAngle,
+                sweepAngle = totalSweep,
+                useCenter = false,
+                topLeft = topLeft,
+                size = arcSize,
+                style = Stroke(width = strokeW, cap = StrokeCap.Round),
+            )
+            drawArc(
+                color = arcColor,
+                startAngle = startAngle,
+                sweepAngle = totalSweep * animatedProgress,
+                useCenter = false,
+                topLeft = topLeft,
+                size = arcSize,
+                style = Stroke(width = strokeW, cap = StrokeCap.Round),
+            )
+
+            val cx = size.width / 2f
+            val cy = size.height / 2f
+            val rOuter = size.minDimension / 2f - strokeW * 1.35f
+            for (i in 0..18) {
+                val frac = i / 18f
+                val angleDeg = startAngle + totalSweep * frac
+                val rad = angleDeg * (PI / 180.0)
+                val isMajor = i % 3 == 0
+                val inner = rOuter - (if (isMajor) 9f else 4.5f)
+                drawLine(
+                    color = if (frac <= animatedProgress) arcColor else tickColor,
+                    start = Offset(
+                        cx + (inner * cos(rad)).toFloat(),
+                        cy + (inner * sin(rad)).toFloat(),
+                    ),
+                    end = Offset(
+                        cx + (rOuter * cos(rad)).toFloat(),
+                        cy + (rOuter * sin(rad)).toFloat(),
+                    ),
+                    strokeWidth = if (isMajor) 2.8f else 1.4f,
+                    cap = StrokeCap.Round,
+                )
+            }
+
+            val limAngle = (startAngle + totalSweep * limitRatio) * (PI / 180.0)
+            val limR = size.minDimension / 2f - strokeW * 0.5f
+            val markerOffset = Offset(
+                cx + (limR * cos(limAngle)).toFloat(),
+                cy + (limR * sin(limAngle)).toFloat(),
+            )
+            drawCircle(color = Color.White, radius = strokeW * 0.6f, center = markerOffset)
+            drawCircle(color = palette.alertAccent, radius = strokeW * 0.4f, center = markerOffset)
+        }
+
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = speed.toString(),
+                fontFamily = SpaceGroteskFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = (sizeDp.value * 0.30f).sp,
+                lineHeight = (sizeDp.value * 0.30f).sp,
+                color = if (alertLevel == AlertLevel.OVERSPEED) palette.alertAccent
+                else MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = unitLabel,
+                fontFamily = JetBrainsMonoFamily,
+                fontWeight = FontWeight.Medium,
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/**
+ * 3D elevated European/Turkish circular speed limit sign with overspeed pulse.
+ */
+@Composable
+fun SpeedLimitSign3D(
+    limit: Int,
+    isOverspeed: Boolean,
+    modifier: Modifier = Modifier,
+    sizeDp: Dp = 74.dp,
+) {
+    val palette = CockpitTheme.palette
+    val infinite = rememberInfiniteTransition(label = "limit_sign_pulse")
+    val signScale by infinite.animateFloat(
+        initialValue = 1f,
+        targetValue = if (isOverspeed) 1.12f else 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(360, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "sign_scale",
+    )
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier,
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(sizeDp)
+                .scale(signScale)
+                .shadow(
+                    elevation = if (isOverspeed) 18.dp else 10.dp,
+                    shape = CircleShape,
+                    ambientColor = palette.alertAccent,
+                    spotColor = palette.alertAccent,
+                )
+                .clip(CircleShape)
+                .background(palette.alertAccent)
+                .padding((sizeDp.value * 0.11f).dp)
+                .clip(CircleShape)
+                .background(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(Color.White, Color(0xFFE8EEF5)),
+                    ),
+                ),
+        ) {
+            Text(
+                text = limit.toString(),
+                fontFamily = SpaceGroteskFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = (sizeDp.value * 0.36f).sp,
+                color = Color(0xFF0A0F18),
+            )
+        }
+        Spacer(modifier = Modifier.height(3.dp))
+        Text(
+            text = "ŞİMDİ",
+            style = MaterialTheme.typography.labelSmall,
+            color = if (isOverspeed) palette.alertAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/**
+ * Sygic-style advance preview badge showing the UPCOMING road's speed limit
+ * and remaining distance before the limit changes.
+ */
+@Composable
+fun NextSpeedLimitBadge(
+    nextLimit: Int,
+    distanceMeters: Int,
+    isLowerThanCurrent: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val palette = CockpitTheme.palette
+    val accent = if (isLowerThanCurrent) palette.cautionAccent else palette.safeAccent
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = palette.glassSurface,
+        border = BorderStroke(
+            width = if (isLowerThanCurrent) 1.8.dp else 1.2.dp,
+            color = accent,
+        ),
+        shadowElevation = 10.dp,
+        modifier = modifier.testTag("next_speed_limit_badge"),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+        ) {
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = "SONRAKİ",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = accent,
+                    fontWeight = FontWeight.Bold,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "${distanceMeters} m",
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowForward,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(CircleShape)
+                    .background(if (isLowerThanCurrent) palette.alertAccent else palette.safeAccent)
+                    .padding(5.dp)
+                    .clip(CircleShape)
+                    .background(Color.White),
+            ) {
+                Text(
+                    text = nextLimit.toString(),
+                    fontFamily = SpaceGroteskFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp,
+                    color = Color(0xFF0A0F18),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Sygic-style 3-lane guidance strip anchored beneath the turn banner.
+ */
+@Composable
+fun LaneGuidanceStrip(
+    laneHint: Int, // -1 left, 0 straight, 1 right
+    modifier: Modifier = Modifier,
+) {
+    val palette = CockpitTheme.palette
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = palette.glassSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+        modifier = modifier,
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+        ) {
+            listOf(-1, 0, 1).forEach { lane ->
+                val isActive = lane == laneHint
+                val icon = when (lane) {
+                    -1 -> Icons.Rounded.TurnLeft
+                    1 -> Icons.Rounded.TurnRight
+                    else -> Icons.Rounded.ArrowUpward
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(
+                            if (isActive) palette.navRibbon.copy(alpha = 0.25f)
+                            else Color.Transparent,
+                        ),
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = if (isActive) palette.navRibbon
+                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Floating top alert banner for approaching radar cameras and overspeed warnings.
+ */
+@Composable
+fun RadarAlertBanner(
+    state: CockpitUiState,
+    onReportRadar: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = CockpitTheme.palette
+    val visible = state.alertLevel != AlertLevel.NORMAL && state.alertBannerMessage != null
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = slideInVertically { -it } + fadeIn(),
+        exit = slideOutVertically { -it } + fadeOut(),
+        modifier = modifier,
+    ) {
+        val isUrgent = state.alertLevel == AlertLevel.OVERSPEED
+        val accent = if (isUrgent) palette.alertAccent else palette.cautionAccent
+        val container = if (isUrgent) palette.alertContainer else palette.cautionContainer
+        val distProgress = state.nearestRadar?.let {
+            (1f - (it.distanceMeters.toFloat() / state.settings.radarAlertDistanceM.toFloat())).coerceIn(0.05f, 1f)
+        } ?: 1f
+
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = container.copy(alpha = 0.96f),
+            border = BorderStroke(2.dp, accent),
+            shadowElevation = 12.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("radar_alert_banner"),
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(accent),
+                    ) {
+                        Icon(
+                            imageVector = if (isUrgent) Icons.Rounded.Warning else Icons.Rounded.CameraAlt,
+                            contentDescription = "Radar uyarısı",
+                            tint = if (isUrgent) Color.White else Color(0xFF1F1200),
+                            modifier = Modifier.size(26.dp),
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (isUrgent) "HIZ SINIRI AŞILDI!" else "RADAR YAKLAŞIYOR",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = accent,
+                        )
+                        Text(
+                            text = state.alertBannerMessage.orEmpty(),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    if (!isUrgent && state.nearestRadar != null) {
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = "${state.nearestRadar.distanceMeters}",
+                                fontFamily = SpaceGroteskFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 22.sp,
+                                color = accent,
+                            )
+                            Text(
+                                text = "metre",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    } else {
+                        Surface(
+                            shape = CircleShape,
+                            color = palette.alertAccent,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clickable(onClick = onReportRadar),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Speed,
+                                    contentDescription = "Hız uyarısı",
+                                    tint = Color.White,
+                                )
+                            }
+                        }
+                    }
+                }
+                if (!isUrgent) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    LinearProgressIndicator(
+                        progress = { distProgress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(CircleShape),
+                        color = accent,
+                        trackColor = accent.copy(alpha = 0.2f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Glowing ambient crimson edge vignette pulsing around the viewport when speeding.
+ */
+@Composable
+fun OverspeedEdgeGlow(
+    isOverspeed: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val palette = CockpitTheme.palette
+    val infinite = rememberInfiniteTransition(label = "edge_glow")
+    val glowAlpha by infinite.animateFloat(
+        initialValue = 0.16f,
+        targetValue = 0.56f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(460, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "glow_alpha",
+    )
+    if (!isOverspeed) return
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .border(
+                width = 6.dp,
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        palette.alertAccent.copy(alpha = glowAlpha),
+                        palette.alertAccent.copy(alpha = glowAlpha * 0.4f),
+                        palette.alertAccent.copy(alpha = glowAlpha),
+                    ),
+                ),
+                shape = RectangleShape,
+            ),
+    )
+}
+
+/**
+ * Large touch-target Simulation speed control bar so drivers/testers can safely preview
+ * speed limit changes, radar approaches, and overspeed warnings without leaving the bench.
+ */
+@Composable
+fun SimulationSpeedControls(
+    currentTargetKmh: Float,
+    onAdjust: (Float) -> Unit,
+    onSetPreset: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = CockpitTheme.palette
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = palette.glassSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+        modifier = modifier,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("sim_speed_down")
+                    .clickable { onAdjust(-10f) },
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Remove,
+                        contentDescription = "Simülasyon hızını azalt",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+
+            listOf(50f, 90f, 130f).forEach { preset ->
+                val selected = kotlin.math.abs(currentTargetKmh - preset) < 8f
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (selected) {
+                        if (preset >= 120f) palette.alertAccent else MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("sim_preset_${preset.toInt()}")
+                        .clickable { onSetPreset(preset) },
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                    ) {
+                        Text(
+                            text = "${preset.toInt()}",
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            color = if (selected) MaterialTheme.colorScheme.onPrimary
+                            else MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("sim_speed_up")
+                    .clickable { onAdjust(10f) },
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "Simülasyon hızını artır",
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                }
+            }
+        }
+    }
+}
