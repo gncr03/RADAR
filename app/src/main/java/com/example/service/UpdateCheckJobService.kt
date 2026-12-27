@@ -15,10 +15,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
- * Periodically checks GitHub Releases in the background (even when the app is closed
- * or after reboot). When a new version is published, posts a high-priority notification
- * and automatically downloads the APK so the driver can install it over the existing
- * app with one tap.
+ * Periodically checks GitHub Actions OTA releases in the background (even when
+ * the app is closed or after car head unit reboot). When a newer build finishes,
+ * posts a high-priority notification and automatically downloads + verifies the
+ * APK so the driver can install it over the existing app with one tap.
  */
 class UpdateCheckJobService : JobService() {
 
@@ -29,10 +29,11 @@ class UpdateCheckJobService : JobService() {
             runCatching {
                 val prefs = CockpitPreferences(applicationContext)
                 val settings = prefs.settingsFlow.first()
-                if (!settings.autoCheckUpdates || settings.githubRepo.isBlank()) {
+                val effectiveRepo = AppUpdateChecker.resolveEffectiveRepo(settings.githubRepo)
+                if (!settings.autoCheckUpdates || effectiveRepo.isBlank()) {
                     return@runCatching
                 }
-                val result = AppUpdateChecker.checkLatestRelease(settings.githubRepo)
+                val result = AppUpdateChecker.checkLatestRelease(effectiveRepo)
                 val release = result.getOrNull() ?: return@runCatching
                 if (!release.isNewer) return@runCatching
 
@@ -41,7 +42,7 @@ class UpdateCheckJobService : JobService() {
                     val dl = AppUpdateChecker.downloadApk(
                         context = applicationContext,
                         release = release,
-                        onProgress = {},
+                        onProgress = { _, _, _ -> },
                     )
                     dl.onSuccess { apkFile ->
                         AppUpdateChecker.postReadyToInstallNotification(
@@ -71,7 +72,7 @@ class UpdateCheckJobService : JobService() {
 
     companion object {
         private const val JOB_ID = 4291
-        private const val PERIOD_MS = 30L * 60L * 1000L // Check every 30 minutes
+        private const val PERIOD_MS = 15L * 60L * 1000L // Fastest allowed Android periodic check (15 min)
 
         fun schedule(context: Context) {
             val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return

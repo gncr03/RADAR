@@ -118,9 +118,9 @@ fun SettingsScreen(
             Text(text = "Kokpit Ayarları", style = MaterialTheme.typography.headlineMedium)
         }
 
-        // GitHub APK Update Check & Notifications Card (Creator Program-compliant)
+        // GitHub Actions Direct OTA Update Card
         item {
-            SettingsCard(title = "Uygulama Güncellemeleri (GitHub)") {
+            SettingsCard(title = "Doğrudan OTA Güncelleme (GitHub Actions)") {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -135,12 +135,21 @@ fun SettingsScreen(
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
                         )
-                        Text(
-                            text = "Mevcut sürüm: v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})",
-                            fontFamily = JetBrainsMonoFamily,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Column {
+                            Text(
+                                text = "Mevcut sürüm: v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})",
+                                fontFamily = JetBrainsMonoFamily,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (BuildConfig.GITHUB_REPO.isNotBlank()) {
+                                Text(
+                                    text = "Otomatik bağlı depo: ${BuildConfig.GITHUB_REPO}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.safeAccent,
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -150,7 +159,7 @@ fun SettingsScreen(
                     value = repoDraft,
                     onValueChange = { repoDraft = it },
                     label = { Text("GitHub Depo (kullanici/proje)") },
-                    placeholder = { Text("ornek/velodrive") },
+                    placeholder = { Text(BuildConfig.GITHUB_REPO.ifBlank { "ornek/velodrive" }) },
                     singleLine = true,
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
@@ -241,16 +250,19 @@ fun SettingsScreen(
                 // Live Update Download / Direct In-Place Overwrite Install States
                 when (val us = state.updateState) {
                     is UpdateUiState.Available -> {
+                        val sizeText = AppUpdateChecker.formatBytes(us.sizeBytes)
+                            .takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
                         Spacer(modifier = Modifier.height(12.dp))
                         Surface(
                             shape = RoundedCornerShape(18.dp),
                             color = palette.safeContainer,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
                             border = BorderStroke(1.2.dp, palette.safeAccent),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Column(modifier = Modifier.padding(14.dp)) {
                                 Text(
-                                    text = "Yeni sürüm hazır: ${us.tagName}",
+                                    text = "Yeni OTA sürümü hazır: ${us.tagName}$sizeText",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = palette.safeAccent,
@@ -282,10 +294,14 @@ fun SettingsScreen(
                         }
                     }
                     is UpdateUiState.Downloading -> {
+                        val bytesLabel = if (us.totalBytes > 0L) {
+                            "${AppUpdateChecker.formatBytes(us.downloadedBytes)} / ${AppUpdateChecker.formatBytes(us.totalBytes)} · "
+                        } else ""
                         Spacer(modifier = Modifier.height(12.dp))
                         Surface(
                             shape = RoundedCornerShape(18.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
@@ -300,7 +316,7 @@ fun SettingsScreen(
                                         fontWeight = FontWeight.Bold,
                                     )
                                     Text(
-                                        text = "%${us.progressPercent}",
+                                        text = "$bytesLabel%${us.progressPercent}",
                                         fontFamily = JetBrainsMonoFamily,
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.primary,
@@ -315,23 +331,30 @@ fun SettingsScreen(
                         }
                     }
                     is UpdateUiState.ReadyToInstall -> {
+                        val sizeText = AppUpdateChecker.formatBytes(us.sizeBytes)
+                            .takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
                         Spacer(modifier = Modifier.height(12.dp))
                         Surface(
                             shape = RoundedCornerShape(18.dp),
                             color = palette.safeContainer,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
                             border = BorderStroke(1.5.dp, palette.safeAccent),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Column(modifier = Modifier.padding(14.dp)) {
                                 Text(
-                                    text = "İndirme tamamlandı: ${us.tagName}",
+                                    text = "OTA Paketi Hazır: ${us.tagName}$sizeText",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = palette.safeAccent,
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = "Eski uygulama ve verileriniz silinmeden doğrudan üzerine kurulacaktır.",
+                                    text = if (us.verified) {
+                                        "İmza ve paket doğrulandı. Eski uygulama ve verileriniz silinmeden doğrudan üzerine kurulacaktır."
+                                    } else {
+                                        "Eski uygulama ve verileriniz silinmeden doğrudan üzerine kurulacaktır."
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
@@ -357,6 +380,7 @@ fun SettingsScreen(
                         Surface(
                             shape = RoundedCornerShape(18.dp),
                             color = palette.cautionContainer,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
                             border = BorderStroke(1.5.dp, palette.cautionAccent),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
@@ -369,7 +393,7 @@ fun SettingsScreen(
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = "APK indirildi. Uygulamayı kaldırmadan güncellemek için \"Bu kaynaktan izin ver\" ayarını açın.",
+                                    text = "APK indirildi ve doğrulandı. \"Bu kaynaktan izin ver\" ayarını açıp geri döndüğünüzde yükleme otomatik başlar.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
@@ -383,7 +407,7 @@ fun SettingsScreen(
                                         .height(50.dp)
                                         .testTag("grant_install_and_update_button"),
                                 ) {
-                                    Text("İzin Ver ve Üzerine Yükle", fontWeight = FontWeight.Bold)
+                                    Text("İzin Ver ve Otomatik Yükle", fontWeight = FontWeight.Bold)
                                 }
                             }
                         }

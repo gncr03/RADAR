@@ -92,6 +92,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
     private var lastRerouteMs = 0L
     private var didAutoCenterFirstFix = false
     private var didAutoCheckUpdates = false
+    private var lastUpdateCheckMs = 0L
 
     private var autocompleteJob: Job? = null
     private var reverseGeoJob: Job? = null
@@ -103,11 +104,12 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             prefs.settingsFlow.collect { saved ->
                 _uiState.update { it.copy(settings = saved) }
-                if (saved.autoCheckUpdates && saved.githubRepo.isNotBlank()) {
+                val effectiveRepo = AppUpdateChecker.resolveEffectiveRepo(saved.githubRepo)
+                if (saved.autoCheckUpdates && effectiveRepo.isNotBlank()) {
                     UpdateCheckJobService.schedule(getApplication())
                     if (!didAutoCheckUpdates) {
                         didAutoCheckUpdates = true
-                        checkForUpdates(saved.githubRepo, silentIfUpToDate = true)
+                        checkForUpdates(effectiveRepo, silentIfUpToDate = true)
                     }
                 } else {
                     UpdateCheckJobService.cancel(getApplication())
@@ -917,11 +919,50 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
 
     // --- GitHub Release Auto-Update Downloader & Overwrite Installer ---
 
+    fun onAppResumed() {
+        val currentState = _uiState.value
+        val us = currentState.updateState
+        if (us is UpdateUiState.NeedsInstallPermission &&
+            AppUpdateChecker.canRequestPackageInstalls(getApplication())
+        ) {
+            val file = File(us.apkPath)
+            if (file.exists()) {
+                _uiState.update {
+                    it.copy(
+                        updateState = UpdateUiState.ReadyToInstall(
+                            tagName = us.tagName,
+                            notes = latestReleaseInfo?.notes ?: "Doğrulanmış OTA paketi yüklemeye hazır.",
+                            apkPath = us.apkPath,
+                            sizeBytes = file.length(),
+                            verified = true,
+                        )
+                    )
+                }
+                val launched = AppUpdateChecker.launchApkInstaller(getApplication(), file)
+                if (launched) {
+                    showToast("Kurulum izni alındı, OTA güncelleme başlatılıyor…")
+                }
+            }
+            return
+        }
+
+        val effectiveRepo = AppUpdateChecker.resolveEffectiveRepo(currentState.settings.githubRepo)
+        val idleForCheck = us is UpdateUiState.Idle || us is UpdateUiState.UpToDate
+        val elapsedMs = SystemClock.elapsedRealtime() - lastUpdateCheckMs
+        if (currentState.settings.autoCheckUpdates &&
+            effectiveRepo.isNotBlank() &&
+            idleForCheck &&
+            elapsedMs > 5L * 60L * 1000L
+        ) {
+            checkForUpdates(effectiveRepo, silentIfUpToDate = true)
+        }
+    }
+
     fun checkForUpdates(
         repoOverride: String? = null,
         silentIfUpToDate: Boolean = false,
     ) {
-        val repo = (repoOverride ?: _uiState.value.settings.githubRepo).trim()
+        val repo = AppUpdateChecker.resolveEffectiveRepo(repoOverride ?: _uiState.value.settings.githubRepo)
         if (repo.isBlank()) {
             if (!silentIfUpToDate) {
                 _uiState.update {
@@ -934,6 +975,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
             }
             return
         }
+        lastUpdateCheckMs = SystemClock.elapsedRealtime()
         _uiState.update { it.copy(updateState = UpdateUiState.Checking) }
         viewModelScope.launch {
             val result = AppUpdateChecker.checkLatestRelease(repo)
@@ -947,20 +989,22 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
                                 notes = release.notes,
                                 downloadUrl = release.downloadUrl,
                                 isApkDirectAsset = release.isApkDirectAsset,
+                                sizeBytes = release.sizeBytes,
+                                sha256 = release.sha256,
                             )
                         )
                     }
                     AppUpdateChecker.postUpdateAvailableNotification(getApplication(), release)
-                    showToast("Yeni güncelleme bulundu: ${release.tagName}")
+                    showToast("Yeni GitHub derlemesi hazır: ${release.tagName}")
 
-                    // Automatically download the APK when enabled so user only taps "Güncelle"
+                    // Automatically download the APK when enabled so driver only taps "Yükle"
                     if (release.isApkDirectAsset && _uiState.value.settings.autoDownloadUpdates) {
                         downloadAndInstallUpdate(release, autoLaunchInstaller = true)
                     }
                 } else {
                     _uiState.update {
                         it.copy(
-                            updateState = UpdateUiState.UpToDate("v${BuildConfig.VERSION_NAME}")
+                            updateState = UpdateUiState.UpToDate("v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})")
                         )
                     }
                     if (!silentIfUpToDate) {
@@ -998,15 +1042,29 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
     ) {
         updateDownloadJob?.cancel()
         _uiState.update {
-            it.copy(updateState = UpdateUiState.Downloading(release.tagName, 0))
+            it.copy(
+                updateState = UpdateUiState.Downloading(
+                    tagName = release.tagName,
+                    progressPercent = 0,
+                    downloadedBytes = 0L,
+                    totalBytes = release.sizeBytes,
+                )
+            )
         }
         updateDownloadJob = viewModelScope.launch {
             val result = AppUpdateChecker.downloadApk(
                 context = getApplication(),
                 release = release,
-                onProgress = { pct ->
+                onProgress = { pct, downloaded, total ->
                     _uiState.update {
-                        it.copy(updateState = UpdateUiState.Downloading(release.tagName, pct))
+                        it.copy(
+                            updateState = UpdateUiState.Downloading(
+                                tagName = release.tagName,
+                                progressPercent = pct,
+                                downloadedBytes = downloaded,
+                                totalBytes = total,
+                            )
+                        )
                     }
                 },
             )
@@ -1022,7 +1080,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
                             )
                         )
                     }
-                    showToast("İndirme tamamlandı. Üzerine yüklemek için kurulum izni verin.")
+                    showToast("OTA paketi doğrulandı. Üzerine yüklemek için kurulum izni verin.")
                 } else {
                     _uiState.update {
                         it.copy(
@@ -1030,13 +1088,15 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
                                 tagName = release.tagName,
                                 notes = release.notes,
                                 apkPath = apkFile.absolutePath,
+                                sizeBytes = apkFile.length(),
+                                verified = true,
                             )
                         )
                     }
                     if (autoLaunchInstaller) {
                         val launched = AppUpdateChecker.launchApkInstaller(getApplication(), apkFile)
                         if (launched) {
-                            showToast("Güncelleme başlatıldı: Eski uygulama silinmeden üzerine yüklenecek.")
+                            showToast("OTA güncelleme başlatıldı: Eski uygulama silinmeden üzerine yüklenecek.")
                         }
                     }
                 }
@@ -1058,12 +1118,21 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
             startUpdateDownload()
             return
         }
+        val verification = AppUpdateChecker.verifyApkForUpgrade(
+            context = getApplication(),
+            apkFile = file,
+            expectedSha256 = latestReleaseInfo?.sha256,
+        )
+        if (verification is com.example.service.ApkVerificationResult.Invalid) {
+            _uiState.update { it.copy(updateState = UpdateUiState.Error(verification.reason)) }
+            return
+        }
         if (!AppUpdateChecker.canRequestPackageInstalls(getApplication())) {
             _uiState.update {
                 it.copy(updateState = UpdateUiState.NeedsInstallPermission(tagName, apkPath))
             }
             AppUpdateChecker.openInstallPermissionSettings(getApplication())
-            showToast("Kurulum iznini açıp tekrar 'Şimdi Yükle'ye dokunun.")
+            showToast("Kurulum iznini açtığınızda yükleme otomatik başlayacak.")
             return
         }
         val ok = AppUpdateChecker.launchApkInstaller(getApplication(), file)

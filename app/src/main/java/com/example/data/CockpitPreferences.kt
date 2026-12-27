@@ -54,7 +54,7 @@ class CockpitPreferences(private val context: Context) {
                 cameraMode = runCatching {
                     CameraMode.valueOf(prefs[Keys.CAMERA_MODE] ?: CameraMode.PERSPECTIVE_3D.name)
                 }.getOrDefault(CameraMode.PERSPECTIVE_3D),
-                githubRepo = prefs[Keys.GITHUB_REPO] ?: "",
+                githubRepo = (prefs[Keys.GITHUB_REPO] ?: "").ifBlank { com.example.BuildConfig.GITHUB_REPO },
                 autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
                 autoDownloadUpdates = prefs[Keys.AUTO_DOWNLOAD_UPDATES] ?: true,
             )

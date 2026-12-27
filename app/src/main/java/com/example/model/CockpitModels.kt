@@ -131,15 +131,21 @@ sealed interface UpdateUiState {
         val notes: String,
         val downloadUrl: String,
         val isApkDirectAsset: Boolean = true,
+        val sizeBytes: Long = 0L,
+        val sha256: String? = null,
     ) : UpdateUiState
     data class Downloading(
         val tagName: String,
         val progressPercent: Int,
+        val downloadedBytes: Long = 0L,
+        val totalBytes: Long = 0L,
     ) : UpdateUiState
     data class ReadyToInstall(
         val tagName: String,
         val notes: String,
         val apkPath: String,
+        val sizeBytes: Long = 0L,
+        val verified: Boolean = false,
     ) : UpdateUiState
     data class NeedsInstallPermission(
         val tagName: String,

@@ -55,6 +55,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -73,11 +74,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.CockpitTab
 import com.example.model.CockpitUiState
 import com.example.model.GpsStatus
 import com.example.model.UpdateUiState
+import com.example.service.AppUpdateChecker
 import com.example.service.SpeedLocationManager
 import com.example.ui.components.VoiceCommandOverlay
 import com.example.ui.screens.CockpitHomeScreen
@@ -147,6 +152,17 @@ fun CockpitApp(
     }
     if (state.voiceOverlayVisible) {
         BackHandler { viewModel.closeVoiceOverlay() }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.onAppResumed()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     var clockText by remember { mutableStateOf(currentClock()) }
@@ -694,7 +710,8 @@ private fun FloatingUpdateBanner(
     modifier: Modifier = Modifier,
 ) {
     val palette = CockpitTheme.palette
-    val shouldShow = updateState is UpdateUiState.Downloading ||
+    val shouldShow = updateState is UpdateUiState.Available ||
+        updateState is UpdateUiState.Downloading ||
         updateState is UpdateUiState.ReadyToInstall ||
         updateState is UpdateUiState.NeedsInstallPermission
 
@@ -706,7 +723,7 @@ private fun FloatingUpdateBanner(
     ) {
         val accent = when (updateState) {
             is UpdateUiState.NeedsInstallPermission -> palette.cautionAccent
-            is UpdateUiState.ReadyToInstall -> palette.safeAccent
+            is UpdateUiState.ReadyToInstall, is UpdateUiState.Available -> palette.safeAccent
             else -> MaterialTheme.colorScheme.primary
         }
         Surface(
@@ -730,9 +747,28 @@ private fun FloatingUpdateBanner(
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         when (updateState) {
-                            is UpdateUiState.Downloading -> {
+                            is UpdateUiState.Available -> {
+                                val sizeLabel = AppUpdateChecker.formatBytes(updateState.sizeBytes)
+                                    .takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
                                 Text(
-                                    text = "Güncelleme indiriliyor: ${updateState.tagName} (%${updateState.progressPercent})",
+                                    text = "Yeni OTA sürümü: ${updateState.tagName}$sizeLabel",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.safeAccent,
+                                )
+                                Text(
+                                    text = updateState.notes.ifBlank { "Uygulamayı kaldırmadan doğrudan güncelleyin." },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
+                            is UpdateUiState.Downloading -> {
+                                val bytesText = if (updateState.totalBytes > 0L) {
+                                    " (${AppUpdateChecker.formatBytes(updateState.downloadedBytes)} / ${AppUpdateChecker.formatBytes(updateState.totalBytes)})"
+                                } else ""
+                                Text(
+                                    text = "OTA indiriliyor: ${updateState.tagName} · %${updateState.progressPercent}$bytesText",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                 )
@@ -743,8 +779,9 @@ private fun FloatingUpdateBanner(
                                 )
                             }
                             is UpdateUiState.ReadyToInstall -> {
+                                val verifiedText = if (updateState.verified) " · Doğrulandı" else ""
                                 Text(
-                                    text = "Güncelleme hazır (${updateState.tagName})",
+                                    text = "Güncelleme hazır (${updateState.tagName}$verifiedText)",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = palette.safeAccent,
@@ -763,7 +800,7 @@ private fun FloatingUpdateBanner(
                                     color = palette.cautionAccent,
                                 )
                                 Text(
-                                    text = "Üzerine yükleme iznini açmanız gerekiyor.",
+                                    text = "İzni açıp döndüğünüzde kurulum otomatik başlar.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
