@@ -57,6 +57,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -123,8 +125,17 @@ fun CockpitHomeScreen(
                     shape = RoundedCornerShape(22.dp),
                     color = palette.glassSurface,
                     contentColor = MaterialTheme.colorScheme.onSurface,
-                    border = BorderStroke(1.2.dp, palette.navRibbon.copy(alpha = 0.65f)),
-                    shadowElevation = 12.dp,
+                    border = BorderStroke(
+                        width = 1.4.dp,
+                        brush = Brush.linearGradient(
+                            colors = listOf(
+                                palette.navRibbon.copy(alpha = 0.92f),
+                                Color(0xFF38BDF8).copy(alpha = 0.42f),
+                                palette.navRibbon.copy(alpha = 0.72f),
+                            ),
+                        ),
+                    ),
+                    shadowElevation = 16.dp,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("home_nav_card")
@@ -213,23 +224,8 @@ fun CockpitHomeScreen(
                     }
                 }
 
-                // Lane guidance + Upcoming speed limit preview
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    LaneGuidanceStrip(laneHint = state.nextLaneHint)
-
-                    state.displayNextSpeedLimit?.let { nextLim ->
-                        val dist = state.nextSpeedLimitDistanceM ?: 0
-                        NextSpeedLimitBadge(
-                            nextLimit = nextLim,
-                            distanceMeters = dist,
-                            isLowerThanCurrent = state.isUpcomingLimitLower,
-                        )
-                    }
-                }
+                // Lane guidance cleanly tucked under the turn banner (single NextSpeedLimitBadge lives next to the speed limit sign below)
+                LaneGuidanceStrip(laneHint = state.nextLaneHint)
             } else {
                 // STANDBY MODE: Real Current Location Info Card + "Nereye?" Search Trigger
                 StandbyLocationCard(
@@ -259,8 +255,16 @@ fun CockpitHomeScreen(
                 shape = CircleShape,
                 color = palette.glassSurface,
                 contentColor = MaterialTheme.colorScheme.onSurface,
-                border = BorderStroke(1.dp, palette.navRibbon.copy(alpha = 0.7f)),
-                shadowElevation = 8.dp,
+                border = BorderStroke(
+                    width = 1.2.dp,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            palette.navRibbon.copy(alpha = 0.85f),
+                            palette.navRibbon.copy(alpha = 0.25f),
+                        ),
+                    ),
+                ),
+                shadowElevation = 12.dp,
                 modifier = Modifier
                     .size(52.dp)
                     .testTag("home_open_turkey_map_button")
@@ -280,8 +284,16 @@ fun CockpitHomeScreen(
                 shape = CircleShape,
                 color = palette.glassSurface,
                 contentColor = MaterialTheme.colorScheme.onSurface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
-                shadowElevation = 8.dp,
+                border = BorderStroke(
+                    width = 1.2.dp,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            palette.navRibbon.copy(alpha = 0.62f),
+                            MaterialTheme.colorScheme.outline.copy(alpha = 0.3f),
+                        ),
+                    ),
+                ),
+                shadowElevation = 12.dp,
                 modifier = Modifier
                     .size(52.dp)
                     .testTag("home_recenter_button")
@@ -301,8 +313,16 @@ fun CockpitHomeScreen(
                 shape = CircleShape,
                 color = palette.glassSurface,
                 contentColor = MaterialTheme.colorScheme.onSurface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
-                shadowElevation = 8.dp,
+                border = BorderStroke(
+                    width = 1.2.dp,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            palette.navRibbon.copy(alpha = if (is3D) 0.78f else 0.45f),
+                            MaterialTheme.colorScheme.outline.copy(alpha = 0.3f),
+                        ),
+                    ),
+                ),
+                shadowElevation = 12.dp,
                 modifier = Modifier
                     .size(52.dp)
                     .testTag("camera_toggle_button")
@@ -329,8 +349,16 @@ fun CockpitHomeScreen(
                 shape = CircleShape,
                 color = palette.cautionContainer.copy(alpha = 0.94f),
                 contentColor = palette.cautionAccent,
-                border = BorderStroke(1.5.dp, palette.cautionAccent),
-                shadowElevation = 8.dp,
+                border = BorderStroke(
+                    width = 1.5.dp,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            palette.cautionAccent,
+                            palette.cautionAccent.copy(alpha = 0.48f),
+                        ),
+                    ),
+                ),
+                shadowElevation = 14.dp,
                 modifier = Modifier
                     .size(52.dp)
                     .testTag("fab_report_radar")
@@ -394,7 +422,16 @@ fun CockpitHomeScreen(
                                 shape = RoundedCornerShape(14.dp),
                                 color = palette.glassSurface,
                                 contentColor = MaterialTheme.colorScheme.onSurface,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
+                                border = BorderStroke(
+                                    width = 1.dp,
+                                    brush = Brush.linearGradient(
+                                        colors = listOf(
+                                            palette.navRibbon.copy(alpha = 0.55f),
+                                            MaterialTheme.colorScheme.outline.copy(alpha = 0.3f),
+                                        ),
+                                    ),
+                                ),
+                                shadowElevation = 10.dp,
                             ) {
                                 Text(
                                     text = state.currentRoadName,
@@ -421,7 +458,16 @@ fun CockpitHomeScreen(
                         shape = RoundedCornerShape(16.dp),
                         color = palette.glassSurface,
                         contentColor = MaterialTheme.colorScheme.onSurface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+                        border = BorderStroke(
+                            width = 1.dp,
+                            brush = Brush.linearGradient(
+                                colors = listOf(
+                                    palette.navRibbon.copy(alpha = 0.6f),
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.3f),
+                                ),
+                            ),
+                        ),
+                        shadowElevation = 10.dp,
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -459,13 +505,19 @@ fun CockpitHomeScreen(
                         color = palette.glassSurface,
                         contentColor = MaterialTheme.colorScheme.onSurface,
                         border = BorderStroke(
-                            width = 1.dp,
-                            color = if (nearest.distanceMeters <= state.settings.radarAlertDistanceM) {
-                                palette.cautionAccent
-                            } else {
-                                MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
-                            },
+                            width = 1.1.dp,
+                            brush = Brush.linearGradient(
+                                colors = if (nearest.distanceMeters <= state.settings.radarAlertDistanceM) {
+                                    listOf(palette.cautionAccent, palette.cautionAccent.copy(alpha = 0.45f))
+                                } else {
+                                    listOf(
+                                        palette.cautionAccent.copy(alpha = 0.55f),
+                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.32f),
+                                    )
+                                },
+                            ),
                         ),
+                        shadowElevation = 10.dp,
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,

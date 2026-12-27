@@ -36,6 +36,8 @@ data class PolylineProjection(
     val distanceFromRouteMeters: Float,
     val closestIndex: Int,
     val segmentBearing: Float,
+    val snappedLat: Double = Double.NaN,
+    val snappedLon: Double = Double.NaN,
 )
 
 /**
@@ -560,13 +562,15 @@ object TurkeyGeoService {
         lon: Double,
     ): PolylineProjection {
         if (polyline.size < 2) {
-            return PolylineProjection(0f, 0f, 0, 0f)
+            return PolylineProjection(0f, 0f, 0, 0f, lat, lon)
         }
         var cumulativeMeters = 0f
         var bestProgress = 0f
         var bestDist = Double.MAX_VALUE
         var bestIdx = 0
         var bestBearing = 0f
+        var bestLat = lat
+        var bestLon = lon
 
         for (i in 0 until polyline.lastIndex) {
             val p1 = polyline[i]
@@ -591,6 +595,8 @@ object TurkeyGeoService {
                 bestProgress = cumulativeMeters + (segLen * t).toFloat()
                 bestIdx = i
                 bestBearing = bearingDegrees(p1, p2)
+                bestLat = projLat
+                bestLon = projLon
             }
             cumulativeMeters += segLen.toFloat()
         }
@@ -599,6 +605,8 @@ object TurkeyGeoService {
             distanceFromRouteMeters = bestDist.toFloat(),
             closestIndex = bestIdx,
             segmentBearing = bestBearing,
+            snappedLat = bestLat,
+            snappedLon = bestLon,
         )
     }
 

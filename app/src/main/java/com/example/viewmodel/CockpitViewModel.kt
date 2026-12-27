@@ -86,6 +86,13 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
         onStatusChange = { status, statusText ->
             _uiState.update { it.copy(gpsStatus = status, gpsStatusText = statusText) }
         },
+        onLiveHeading = { heading ->
+            val prev = _uiState.value
+            val delta = kotlin.math.abs(SpeedLocationManager.shortestAngleDelta(prev.headingDegrees, heading))
+            if (delta >= 1.2f) {
+                _uiState.update { it.copy(headingDegrees = heading) }
+            }
+        },
     )
 
     private var lastOverspeedVoiceMs = 0L
@@ -190,6 +197,10 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
         var shouldReroute = false
         var arrived = false
 
+        var displayLat = reading.latitude
+        var displayLon = reading.longitude
+        var effectiveHeading = newHeading
+
         val activeDest = prev.activeDestination
         if (prev.isNavigating && activeDest != null && prev.routePolyline.size >= 2) {
             val proj = TurkeyGeoService.projectOntoPolyline(
@@ -198,6 +209,14 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
                 lon = reading.longitude,
             )
             progressM = proj.progressMeters
+            // Automotive map-matching: snap displayed position onto the route ribbon when within 34m
+            if (proj.distanceFromRouteMeters <= 34f && !proj.snappedLat.isNaN() && !proj.snappedLon.isNaN()) {
+                displayLat = proj.snappedLat
+                displayLon = proj.snappedLon
+                if (reading.speedKmh >= 6f) {
+                    effectiveHeading = proj.segmentBearing
+                }
+            }
             val safeTotal = routeTotalMeters.coerceAtLeast(100f)
             val distToDestM = TurkeyGeoService.haversineKm(
                 reading.latitude,
@@ -265,10 +284,10 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
                 gpsStatus = GpsStatus.ACTIVE,
                 gpsAccuracyMeters = reading.accuracyMeters,
                 altitudeMeters = reading.altitudeMeters,
-                currentLat = reading.latitude,
-                currentLon = reading.longitude,
+                currentLat = displayLat,
+                currentLon = displayLon,
                 currentSpeedKmh = reading.speedKmh,
-                headingDegrees = newHeading,
+                headingDegrees = effectiveHeading,
                 gpsCoordinates = coordsText,
                 currentRoadName = currentRoadName,
                 speedLimitKmh = currentLimit,

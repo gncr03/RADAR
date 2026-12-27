@@ -9,8 +9,15 @@ import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.Path as AndroidPath
 import android.graphics.drawable.BitmapDrawable
+import android.view.View
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -24,12 +31,16 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -37,8 +48,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.CockpitFixtures
@@ -53,17 +66,28 @@ import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
 import org.osmdroid.views.overlay.Polyline
-import org.osmdroid.views.overlay.TilesOverlay
 import java.io.File
 import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.pow
+import kotlin.math.sin
+
+private const val SYGIC_TILT_DEG = 52f
+private const val SYGIC_SCALE_FACTOR = 0.72f
+private const val SYGIC_TRANSLATION_Y_RATIO = 0.08f
+private const val PUCK_BOTTOM_PADDING_DP = 112f
+private const val PUCK_SIZE_DP = 82f
+private const val MAX_DEAD_RECKONING_SEC = 0.85
 
 /**
  * High-performance real Turkey OpenStreetMap view supporting:
- * 1. Sygic-style 3D tilted heading-up navigation (isSygic3DMode = true) over real streets
- * 2. Full interactive north-up Turkey map overview (isSygic3DMode = false)
- *
- * Uses persistent cached overlays and cached bitmaps (NO overlays.clear() per frame)
- * so rendering stays completely smooth without GC churn or freezes.
+ * 1. Sygic-style 3D tilted heading-up navigation (isSygic3DMode = true) with a 60fps
+ *    frame-synced camera smoothing loop, shortest-angle heading interpolation, dead-reckoning,
+ *    dynamic speed zoom, and exact forward look-ahead so the 3D arrow sits directly on the road.
+ * 2. Full interactive north-up Turkey map overview (isSygic3DMode = false).
  */
 @Composable
 fun TurkeyMapView(
@@ -75,46 +99,55 @@ fun TurkeyMapView(
     val density = LocalDensity.current.density
     val palette = CockpitTheme.palette
     val isDark = palette.isDark
+    val latestState by rememberUpdatedState(state)
+
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+    val latestViewportSize by rememberUpdatedState(viewportSize)
 
     val tiltDeg by animateFloatAsState(
-        targetValue = if (isSygic3DMode) 52f else 0f,
-        animationSpec = spring(dampingRatio = 0.85f, stiffness = 180f),
+        targetValue = if (isSygic3DMode) SYGIC_TILT_DEG else 0f,
+        animationSpec = spring(dampingRatio = 0.86f, stiffness = 200f),
         label = "sygic_tilt",
     )
+    val latestTiltDeg by rememberUpdatedState(tiltDeg)
 
     // Pre-build & cache marker drawables ONCE — zero allocations during driving ticks
     val drawables = remember(isDark) {
         val accentInt = if (isDark) AndroidColor.rgb(34, 211, 238) else AndroidColor.rgb(2, 132, 199)
         MapDrawables(
-            radarAmber = createCircleBadgeDrawable(context, AndroidColor.rgb(245, 158, 11), AndroidColor.WHITE, 42, "R"),
-            radarRed = createCircleBadgeDrawable(context, AndroidColor.rgb(239, 68, 68), AndroidColor.WHITE, 42, "R"),
-            radarBlue = createCircleBadgeDrawable(context, AndroidColor.rgb(56, 189, 248), AndroidColor.WHITE, 42, "R"),
+            radarAmber = createCircleBadgeDrawable(context, AndroidColor.rgb(245, 158, 11), AndroidColor.WHITE, 44, "R"),
+            radarRed = createCircleBadgeDrawable(context, AndroidColor.rgb(239, 68, 68), AndroidColor.WHITE, 44, "R"),
+            radarBlue = createCircleBadgeDrawable(context, AndroidColor.rgb(56, 189, 248), AndroidColor.WHITE, 44, "R"),
             destination = createDestinationPinDrawable(context),
             vehicleDot = createVehicleDotDrawable(context, accentInt),
         )
     }
 
-    // Persistent MapView with tuned disk cache & download threads for smooth scrolling
+    // Persistent MapView with tuned disk/memory cache, hardware layer & 3-layer glowing route ribbon
     val mapHolder = remember {
         Configuration.getInstance().apply {
             userAgentValue = "VeloDrive-TurkeyNav/1.0"
             osmdroidTileCache = File(context.cacheDir, "osmdroid_tiles").apply { mkdirs() }
-            tileFileSystemCacheMaxBytes = 128L * 1024L * 1024L
-            tileFileSystemCacheTrimBytes = 96L * 1024L * 1024L
-            tileDownloadThreads = 4
-            tileFileSystemThreads = 4
+            tileFileSystemCacheMaxBytes = 160L * 1024L * 1024L
+            tileFileSystemCacheTrimBytes = 120L * 1024L * 1024L
+            tileDownloadThreads = 6
+            tileFileSystemThreads = 6
+            cacheMapTileCount = 56
             load(context, context.getSharedPreferences("osmdroid_velodrive", Context.MODE_PRIVATE))
         }
         val mv = MapView(context).apply {
             setTileSource(TileSourceFactory.MAPNIK)
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
             setMultiTouchControls(!isSygic3DMode)
             isTilesScaledToDpi = true
+            isFlingEnabled = true
+            isHorizontalMapRepetitionEnabled = false
             setBuiltInZoomControls(false)
             minZoomLevel = 5.0
             maxZoomLevel = 19.5
             setScrollableAreaLimitDouble(BoundingBox(43.5, 46.5, 34.5, 24.0))
             if (isSygic3DMode) {
-                controller.setZoom(16.6)
+                controller.setZoom(16.7)
                 controller.setCenter(GeoPoint(state.currentLat, state.currentLon))
             } else {
                 controller.setZoom(6.4)
@@ -123,15 +156,23 @@ fun TurkeyMapView(
                 )
             }
         }
-        val glowPoly = Polyline(mv).apply {
-            outlinePaint.strokeWidth = 28f
+        val bloomPoly = Polyline(mv).apply {
+            outlinePaint.strokeWidth = 38f
             outlinePaint.strokeCap = Paint.Cap.ROUND
             outlinePaint.strokeJoin = Paint.Join.ROUND
+            outlinePaint.isAntiAlias = true
+        }
+        val casingPoly = Polyline(mv).apply {
+            outlinePaint.strokeWidth = 22f
+            outlinePaint.strokeCap = Paint.Cap.ROUND
+            outlinePaint.strokeJoin = Paint.Join.ROUND
+            outlinePaint.isAntiAlias = true
         }
         val routePoly = Polyline(mv).apply {
-            outlinePaint.strokeWidth = 14f
+            outlinePaint.strokeWidth = 11f
             outlinePaint.strokeCap = Paint.Cap.ROUND
             outlinePaint.strokeJoin = Paint.Join.ROUND
+            outlinePaint.isAntiAlias = true
         }
         val destMarker = Marker(mv).apply {
             setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
@@ -141,13 +182,15 @@ fun TurkeyMapView(
             setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
             icon = drawables.vehicleDot
         }
-        mv.overlays.add(glowPoly)
+        mv.overlays.add(bloomPoly)
+        mv.overlays.add(casingPoly)
         mv.overlays.add(routePoly)
         mv.overlays.add(destMarker)
         mv.overlays.add(vehicleMarker)
         MapHolder(
             mapView = mv,
-            glowLine = glowPoly,
+            bloomLine = bloomPoly,
+            casingLine = casingPoly,
             mainLine = routePoly,
             destMarker = destMarker,
             vehicleMarker = vehicleMarker,
@@ -156,22 +199,28 @@ fun TurkeyMapView(
 
     var lastAppliedRouteVersion by remember { mutableIntStateOf(-1) }
     var lastAppliedRadarVersion by remember { mutableIntStateOf(-1) }
+    val cameraState = remember { SmoothCameraState() }
 
-    // Apply sleek automotive dark-slate color filter (no harsh neon purple parks) & route theme
+    // Apply deep automotive obsidian night-mode filter & 3-layer luminous route ribbon colors
     LaunchedEffect(isDark) {
         val mv = mapHolder.mapView
         mv.overlayManager.tilesOverlay.setColorFilter(
             if (isDark) createAutomotiveDarkMapFilter() else null
         )
-        mapHolder.glowLine.outlinePaint.color = if (isDark) {
-            AndroidColor.argb(120, 34, 211, 238)
+        mapHolder.bloomLine.outlinePaint.color = if (isDark) {
+            AndroidColor.argb(80, 34, 211, 238)
         } else {
-            AndroidColor.argb(115, 2, 132, 199)
+            AndroidColor.argb(72, 14, 165, 233)
+        }
+        mapHolder.casingLine.outlinePaint.color = if (isDark) {
+            AndroidColor.argb(232, 6, 19, 38)
+        } else {
+            AndroidColor.argb(210, 3, 105, 161)
         }
         mapHolder.mainLine.outlinePaint.color = if (isDark) {
-            AndroidColor.rgb(34, 211, 238)
+            AndroidColor.rgb(103, 242, 255)
         } else {
-            AndroidColor.rgb(2, 132, 199)
+            AndroidColor.rgb(14, 165, 233)
         }
         mapHolder.vehicleMarker.icon = drawables.vehicleDot
         mv.invalidate()
@@ -183,9 +232,11 @@ fun TurkeyMapView(
             lastAppliedRouteVersion = state.routeVersion
             if (state.isNavigating && state.routePolyline.size >= 2) {
                 val geoPts = state.routePolyline.map { GeoPoint(it.lat, it.lon) }
-                mapHolder.glowLine.setPoints(geoPts)
+                mapHolder.bloomLine.setPoints(geoPts)
+                mapHolder.casingLine.setPoints(geoPts)
                 mapHolder.mainLine.setPoints(geoPts)
-                mapHolder.glowLine.isVisible = true
+                mapHolder.bloomLine.isVisible = true
+                mapHolder.casingLine.isVisible = true
                 mapHolder.mainLine.isVisible = true
                 state.activeDestination?.let { dest ->
                     mapHolder.destMarker.position = GeoPoint(dest.lat, dest.lon)
@@ -195,9 +246,11 @@ fun TurkeyMapView(
                     mapHolder.destMarker.isEnabled = true
                 }
             } else {
-                mapHolder.glowLine.setPoints(emptyList())
+                mapHolder.bloomLine.setPoints(emptyList())
+                mapHolder.casingLine.setPoints(emptyList())
                 mapHolder.mainLine.setPoints(emptyList())
-                mapHolder.glowLine.isVisible = false
+                mapHolder.bloomLine.isVisible = false
+                mapHolder.casingLine.isVisible = false
                 mapHolder.mainLine.isVisible = false
                 mapHolder.destMarker.isEnabled = false
             }
@@ -226,29 +279,160 @@ fun TurkeyMapView(
                     this.icon = icon
                 }
                 mapHolder.radarMarkers.add(marker)
-                // Insert under destination & vehicle markers
-                mv.overlays.add(2, marker)
+                // Insert under destination & vehicle markers (after bloom, casing, main polylines)
+                mv.overlays.add(3, marker)
             }
             mv.invalidate()
         }
     }
 
-    // Smoothly track vehicle on the real map in Sygic 3D mode (NO animateTo churn!)
-    LaunchedEffect(state.currentLat, state.currentLon, state.headingDegrees, isSygic3DMode) {
+    // 60 FPS frame-synced camera smoothing loop for Sygic 3D driving mode
+    // Zero Compose recomposition per frame — mutates MapView directly!
+    LaunchedEffect(isSygic3DMode) {
         val mv = mapHolder.mapView
-        val pt = GeoPoint(state.currentLat, state.currentLon)
-        mapHolder.vehicleMarker.position = pt
-        mapHolder.vehicleMarker.setEnabled(!isSygic3DMode) // 3D mode draws crisp centered Sygic chevron
-        if (isSygic3DMode) {
-            mv.setMultiTouchControls(false)
-            if (mv.zoomLevelDouble < 15.5) mv.controller.setZoom(16.6)
-            mv.mapOrientation = -state.headingDegrees
-            mv.controller.setCenter(pt)
-        } else {
+        if (!isSygic3DMode) {
             mv.setMultiTouchControls(true)
             mv.mapOrientation = 0f
+            mapHolder.vehicleMarker.setEnabled(true)
+            mv.invalidate()
+            return@LaunchedEffect
         }
-        mv.invalidate()
+
+        mv.setMultiTouchControls(false)
+        mapHolder.vehicleMarker.setEnabled(false)
+
+        val initial = latestState
+        cameraState.lat = initial.currentLat
+        cameraState.lon = initial.currentLon
+        cameraState.heading = initial.headingDegrees
+        cameraState.zoom = targetZoomForSpeed(initial.currentSpeedKmh)
+        cameraState.lastTargetLat = initial.currentLat
+        cameraState.lastTargetLon = initial.currentLon
+        cameraState.lastTargetChangeNs = 0L
+        cameraState.lastFrameNs = 0L
+        cameraState.forceApply = true
+
+        val reusableCenter = GeoPoint(initial.currentLat, initial.currentLon)
+        val reusableVehicle = GeoPoint(initial.currentLat, initial.currentLon)
+
+        while (true) {
+            withFrameNanos { frameNs ->
+                val s = latestState
+                val prevFrameNs = cameraState.lastFrameNs
+                cameraState.lastFrameNs = frameNs
+                val dt = if (prevFrameNs == 0L) {
+                    1.0 / 60.0
+                } else {
+                    ((frameNs - prevFrameNs) / 1_000_000_000.0).coerceIn(0.001, 0.05)
+                }
+
+                // Track when the underlying GPS coordinate actually updated for bounded dead-reckoning
+                if (abs(s.currentLat - cameraState.lastTargetLat) > 1e-7 ||
+                    abs(s.currentLon - cameraState.lastTargetLon) > 1e-7
+                ) {
+                    cameraState.lastTargetLat = s.currentLat
+                    cameraState.lastTargetLon = s.currentLon
+                    cameraState.lastTargetChangeNs = frameNs
+                }
+
+                val ageSec = if (cameraState.lastTargetChangeNs == 0L) {
+                    MAX_DEAD_RECKONING_SEC
+                } else {
+                    ((frameNs - cameraState.lastTargetChangeNs) / 1_000_000_000.0)
+                        .coerceIn(0.0, MAX_DEAD_RECKONING_SEC)
+                }
+
+                // Gentle forward dead-reckoning between GPS fixes when driving
+                var targetLat = s.currentLat
+                var targetLon = s.currentLon
+                val speedMs = s.currentSpeedKmh / 3.6
+                if (s.hasLocationFix && s.currentSpeedKmh >= 5f && ageSec > 0.01 && ageSec < MAX_DEAD_RECKONING_SEC) {
+                    val drMeters = (speedMs * ageSec * 0.85).coerceAtMost(24.0)
+                    val hRad = Math.toRadians(s.headingDegrees.toDouble())
+                    val dLat = (drMeters * cos(hRad)) / 111_320.0
+                    val cosLat = cos(Math.toRadians(targetLat)).coerceAtLeast(0.2)
+                    val dLon = (drMeters * sin(hRad)) / (111_320.0 * cosLat)
+                    targetLat += dLat
+                    targetLon += dLon
+                }
+
+                // If user jumped far away (e.g. first GPS fix or recenter), snap immediately
+                val jumpDeg = abs(targetLat - cameraState.lat) + abs(targetLon - cameraState.lon)
+                if (jumpDeg > 0.015) {
+                    cameraState.lat = targetLat
+                    cameraState.lon = targetLon
+                    cameraState.heading = s.headingDegrees
+                    cameraState.forceApply = true
+                } else {
+                    val posAlpha = 1.0 - exp(-dt * 10.5)
+                    cameraState.lat += (targetLat - cameraState.lat) * posAlpha
+                    cameraState.lon += (targetLon - cameraState.lon) * posAlpha
+
+                    val headingAlpha = (1.0 - exp(-dt * 11.5)).toFloat()
+                    val deltaHeading = shortestAngleDelta(cameraState.heading, s.headingDegrees)
+                    cameraState.heading = normalizeHeading(cameraState.heading + deltaHeading * headingAlpha)
+                }
+
+                val targetZoom = targetZoomForSpeed(s.currentSpeedKmh)
+                val zoomAlpha = 1.0 - exp(-dt * 3.8)
+                cameraState.zoom += (targetZoom - cameraState.zoom) * zoomAlpha
+
+                // Compute exact forward look-ahead distance so the bottom-anchored Sygic arrow sits
+                // dead-center on the actual road & route ribbon across every screen size & zoom
+                val vp = latestViewportSize
+                val activeTilt = latestTiltDeg
+                val forwardMeters = if (vp.height > 0 && activeTilt > 1f) {
+                    computeLookAheadMeters(
+                        viewportHeightPx = vp.height.toFloat(),
+                        density = density,
+                        tiltDeg = activeTilt,
+                        lat = cameraState.lat,
+                        zoom = cameraState.zoom,
+                        mapView = mv,
+                    )
+                } else {
+                    0.0
+                }
+
+                val hRad = Math.toRadians(cameraState.heading.toDouble())
+                val cosLat = cos(Math.toRadians(cameraState.lat)).coerceAtLeast(0.2)
+                val centerLat = cameraState.lat + (forwardMeters * cos(hRad)) / 111_320.0
+                val centerLon = cameraState.lon + (forwardMeters * sin(hRad)) / (111_320.0 * cosLat)
+
+                val posChanged = abs(centerLat - cameraState.lastAppliedLat) > 1e-6 ||
+                    abs(centerLon - cameraState.lastAppliedLon) > 1e-6
+                val headingChanged = abs(shortestAngleDelta(cameraState.lastAppliedHeading, cameraState.heading)) > 0.14f
+                val zoomChanged = abs(cameraState.zoom - cameraState.lastAppliedZoom) > 0.004
+
+                if (cameraState.forceApply || posChanged || headingChanged || zoomChanged) {
+                    cameraState.forceApply = false
+                    cameraState.lastAppliedLat = centerLat
+                    cameraState.lastAppliedLon = centerLon
+                    cameraState.lastAppliedHeading = cameraState.heading
+                    cameraState.lastAppliedZoom = cameraState.zoom
+
+                    reusableVehicle.setCoords(cameraState.lat, cameraState.lon)
+                    mapHolder.vehicleMarker.position = reusableVehicle
+
+                    if (zoomChanged || mv.zoomLevelDouble < 14.5) {
+                        mv.controller.setZoom(cameraState.zoom)
+                    }
+                    mv.mapOrientation = -cameraState.heading
+                    reusableCenter.setCoords(centerLat, centerLon)
+                    mv.controller.setCenter(reusableCenter)
+                    mv.invalidate()
+                }
+            }
+        }
+    }
+
+    // Keep 2D overview vehicle marker synced without disturbing user pan/zoom
+    LaunchedEffect(state.currentLat, state.currentLon, isSygic3DMode) {
+        if (!isSygic3DMode) {
+            mapHolder.vehicleMarker.position = GeoPoint(state.currentLat, state.currentLon)
+            mapHolder.vehicleMarker.setEnabled(true)
+            mapHolder.mapView.invalidate()
+        }
     }
 
     // Overview Turkey trigger (map tab)
@@ -263,14 +447,22 @@ fun TurkeyMapView(
         }
     }
 
-    // Recenter on vehicle trigger (map tab)
+    // Recenter on vehicle trigger (both 3D & 2D)
     LaunchedEffect(state.mapRecenterVehicleVersion) {
-        if (!isSygic3DMode && state.mapRecenterVehicleVersion > 0) {
-            mapHolder.mapView.controller.animateTo(
-                GeoPoint(state.currentLat, state.currentLon),
-                14.5,
-                550L,
-            )
+        if (state.mapRecenterVehicleVersion > 0) {
+            if (isSygic3DMode) {
+                cameraState.lat = state.currentLat
+                cameraState.lon = state.currentLon
+                cameraState.heading = state.headingDegrees
+                cameraState.zoom = targetZoomForSpeed(state.currentSpeedKmh)
+                cameraState.forceApply = true
+            } else {
+                mapHolder.mapView.controller.animateTo(
+                    GeoPoint(state.currentLat, state.currentLon),
+                    14.8,
+                    500L,
+                )
+            }
         }
     }
 
@@ -296,8 +488,13 @@ fun TurkeyMapView(
         }
     }
 
-    Box(modifier = modifier.fillMaxSize().clipToBounds()) {
-        // Real hardware-tilted OSMDroid Turkey MapView!
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .clipToBounds()
+            .onSizeChanged { viewportSize = it },
+    ) {
+        // Real hardware-tilted OSMDroid Turkey MapView
         AndroidView(
             factory = { mapHolder.mapView },
             modifier = Modifier
@@ -306,33 +503,51 @@ fun TurkeyMapView(
                     if (isSygic3DMode || tiltDeg > 0.5f) {
                         cameraDistance = 16f * density
                         rotationX = tiltDeg
-                        val scale = 1f + (tiltDeg / 52f) * 0.72f
+                        val scale = 1f + (tiltDeg / SYGIC_TILT_DEG) * SYGIC_SCALE_FACTOR
                         scaleX = scale
                         scaleY = scale
-                        translationY = -(tiltDeg / 52f) * size.height * 0.08f
+                        translationY = -(tiltDeg / SYGIC_TILT_DEG) * size.height * SYGIC_TRANSLATION_Y_RATIO
                     }
                 },
         )
 
-        // Sygic-style atmospheric sky/horizon fog gradient for natural 3D depth
         if (isSygic3DMode) {
+            // Top atmospheric horizon fog gradient for natural 3D depth
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(210.dp)
+                    .height(215.dp)
                     .align(Alignment.TopCenter)
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                palette.skyTop.copy(alpha = 0.94f),
-                                palette.skyHorizon.copy(alpha = 0.68f),
+                                palette.skyTop.copy(alpha = 0.96f),
+                                palette.skyHorizon.copy(alpha = 0.64f),
+                                palette.skyHorizon.copy(alpha = 0.22f),
                                 Color.Transparent,
                             ),
                         ),
                     ),
             )
 
-            // Crisp floating Sygic 3D navigation arrow puck centered on the real road
+            // Subtle bottom dashboard vignette so speedometer & limit badges pop cleanly at night
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(155.dp)
+                    .align(Alignment.BottomCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                (if (isDark) Color(0xFF040812) else palette.skyHorizon).copy(alpha = if (isDark) 0.42f else 0.22f),
+                                (if (isDark) Color(0xFF03060E) else palette.skyTop).copy(alpha = if (isDark) 0.72f else 0.38f),
+                            ),
+                        ),
+                    ),
+            )
+
+            // Sleek animated 3D navigation arrow puck with sonar ripples & velocity glow
             val arrowColor = when (state.alertLevel) {
                 AlertLevel.OVERSPEED -> palette.alertAccent
                 AlertLevel.APPROACHING_RADAR -> palette.cautionAccent
@@ -340,77 +555,239 @@ fun TurkeyMapView(
             }
             Sygic3DArrowPuck(
                 accentColor = arrowColor,
+                speedKmh = state.currentSpeedKmh,
+                alertLevel = state.alertLevel,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 112.dp)
-                    .size(72.dp),
+                    .padding(bottom = PUCK_BOTTOM_PADDING_DP.dp)
+                    .size(PUCK_SIZE_DP.dp),
             )
         }
     }
 }
 
 /**
- * Crisp Sygic-style 3D navigation chevron vehicle marker with contact shadow & glow halo.
+ * Sleek automotive 3D chevron vehicle marker with dual animated sonar radar pulse rings,
+ * velocity-reactive tail thruster glow, contact shadow, and metallic beveled wings.
  */
 @Composable
 private fun Sygic3DArrowPuck(
     accentColor: Color,
+    speedKmh: Float,
+    alertLevel: AlertLevel,
     modifier: Modifier = Modifier,
 ) {
+    val speedFactor = (speedKmh / 120f).coerceIn(0f, 1f)
+    val pulseDuration = when (alertLevel) {
+        AlertLevel.OVERSPEED -> 950
+        AlertLevel.APPROACHING_RADAR -> 1300
+        AlertLevel.NORMAL -> 1950
+    }
+
+    val infinite = rememberInfiniteTransition(label = "puck_effects")
+    val sonarPhase by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = pulseDuration, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "sonar_phase",
+    )
+
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
         val cx = w * 0.5f
-        val cy = h * 0.54f
+        val cy = h * 0.53f
 
-        // Outer ambient pulse halo
+        // 1. Dual concentric expanding sonar/radar pulse rings
+        listOf(sonarPhase, (sonarPhase + 0.5f) % 1f).forEach { phase ->
+            val ringRadius = w * (0.20f + phase * 0.30f)
+            val ringAlpha = (1f - phase) * (0.48f + speedFactor * 0.16f)
+            drawOval(
+                color = accentColor.copy(alpha = ringAlpha),
+                topLeft = Offset(cx - ringRadius, cy - ringRadius * 0.62f),
+                size = Size(ringRadius * 2f, ringRadius * 1.24f),
+                style = Stroke(width = 2.4f),
+            )
+        }
+
+        // 2. Soft ambient ground glow pool
         drawCircle(
-            color = accentColor.copy(alpha = 0.28f),
-            radius = w * 0.46f,
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    accentColor.copy(alpha = 0.42f + speedFactor * 0.18f),
+                    accentColor.copy(alpha = 0.12f),
+                    Color.Transparent,
+                ),
+                center = Offset(cx, cy),
+                radius = w * 0.48f,
+            ),
+            radius = w * 0.48f,
             center = Offset(cx, cy),
         )
-        // Ground contact shadow
+
+        // 3. Velocity-reactive tail thruster glow beneath chevron
+        val trailLength = h * (0.14f + speedFactor * 0.18f)
         drawOval(
-            color = Color.Black.copy(alpha = 0.48f),
-            topLeft = Offset(cx - w * 0.30f, cy + h * 0.06f),
-            size = androidx.compose.ui.geometry.Size(w * 0.60f, h * 0.28f),
+            brush = Brush.verticalGradient(
+                colors = listOf(
+                    accentColor.copy(alpha = 0.58f + speedFactor * 0.28f),
+                    accentColor.copy(alpha = 0.16f),
+                    Color.Transparent,
+                ),
+                startY = cy + h * 0.06f,
+                endY = cy + h * 0.10f + trailLength,
+            ),
+            topLeft = Offset(cx - w * 0.15f, cy + h * 0.06f),
+            size = Size(w * 0.30f, trailLength),
         )
-        // Left metallic wing of 3D arrow
+
+        // 4. Crisp ground contact shadow
+        drawOval(
+            color = Color.Black.copy(alpha = 0.56f),
+            topLeft = Offset(cx - w * 0.28f, cy + h * 0.07f),
+            size = Size(w * 0.56f, h * 0.24f),
+        )
+
+        // 5. Left metallic wing of 3D arrow (cool luminous white-silver gradient)
         val leftWing = Path().apply {
-            moveTo(cx, cy - h * 0.34f)
-            lineTo(cx - w * 0.28f, cy + h * 0.24f)
-            lineTo(cx, cy + h * 0.11f)
+            moveTo(cx, cy - h * 0.31f)
+            lineTo(cx - w * 0.25f, cy + h * 0.22f)
+            lineTo(cx, cy + h * 0.10f)
             close()
         }
-        drawPath(leftWing, color = Color.White)
+        drawPath(
+            path = leftWing,
+            brush = Brush.linearGradient(
+                colors = listOf(Color.White, Color(0xFFD5E4F7)),
+                start = Offset(cx, cy - h * 0.31f),
+                end = Offset(cx - w * 0.25f, cy + h * 0.22f),
+            ),
+        )
 
-        // Right shaded wing for crisp 3D bevel effect
+        // 6. Right shaded wing for crisp beveled 3D depth
         val rightWing = Path().apply {
-            moveTo(cx, cy - h * 0.34f)
-            lineTo(cx + w * 0.28f, cy + h * 0.24f)
-            lineTo(cx, cy + h * 0.11f)
+            moveTo(cx, cy - h * 0.31f)
+            lineTo(cx + w * 0.25f, cy + h * 0.22f)
+            lineTo(cx, cy + h * 0.10f)
             close()
         }
-        drawPath(rightWing, color = accentColor)
+        drawPath(
+            path = rightWing,
+            brush = Brush.linearGradient(
+                colors = listOf(accentColor.copy(alpha = 0.95f), accentColor.copy(alpha = 0.72f)),
+                start = Offset(cx, cy - h * 0.31f),
+                end = Offset(cx + w * 0.25f, cy + h * 0.22f),
+            ),
+        )
 
+        // 7. Outer precision rim highlight
         val outline = Path().apply {
-            moveTo(cx, cy - h * 0.34f)
-            lineTo(cx + w * 0.28f, cy + h * 0.24f)
-            lineTo(cx, cy + h * 0.11f)
-            lineTo(cx - w * 0.28f, cy + h * 0.24f)
+            moveTo(cx, cy - h * 0.31f)
+            lineTo(cx + w * 0.25f, cy + h * 0.22f)
+            lineTo(cx, cy + h * 0.10f)
+            lineTo(cx - w * 0.25f, cy + h * 0.22f)
             close()
         }
         drawPath(
             outline,
-            color = Color.White.copy(alpha = 0.9f),
-            style = Stroke(width = 3.2f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            color = Color.White.copy(alpha = 0.94f),
+            style = Stroke(width = 2.8f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+
+        // 8. Center spine specular glint
+        drawLine(
+            color = Color.White.copy(alpha = 0.95f),
+            start = Offset(cx, cy - h * 0.30f),
+            end = Offset(cx, cy + h * 0.09f),
+            strokeWidth = 2.2f,
+            cap = StrokeCap.Round,
+        )
+
+        // 9. Luminous nose tip dot
+        drawCircle(
+            color = Color.White,
+            radius = w * 0.036f,
+            center = Offset(cx, cy - h * 0.29f),
         )
     }
 }
 
+private class SmoothCameraState {
+    var lat: Double = 0.0
+    var lon: Double = 0.0
+    var heading: Float = 0f
+    var zoom: Double = 16.7
+    var lastTargetLat: Double = 0.0
+    var lastTargetLon: Double = 0.0
+    var lastTargetChangeNs: Long = 0L
+    var lastFrameNs: Long = 0L
+    var lastAppliedLat: Double = Double.NaN
+    var lastAppliedLon: Double = Double.NaN
+    var lastAppliedHeading: Float = Float.NaN
+    var lastAppliedZoom: Double = Double.NaN
+    var forceApply: Boolean = true
+}
+
+private fun targetZoomForSpeed(speedKmh: Float): Double = when {
+    speedKmh < 25f -> 17.3
+    speedKmh < 65f -> 16.7
+    speedKmh < 100f -> 15.9
+    else -> 15.2
+}
+
+private fun shortestAngleDelta(fromDeg: Float, toDeg: Float): Float =
+    ((toDeg - fromDeg + 540f) % 360f) - 180f
+
+private fun normalizeHeading(deg: Float): Float = ((deg % 360f) + 360f) % 360f
+
+/**
+ * Inverts the Compose graphicsLayer perspective transform (rotationX + scale + translationY)
+ * to calculate how many meters ahead of the vehicle the MapView center must sit so that the
+ * bottom-anchored 3D arrow puck stays directly aligned on the real road and route ribbon.
+ */
+private fun computeLookAheadMeters(
+    viewportHeightPx: Float,
+    density: Float,
+    tiltDeg: Float,
+    lat: Double,
+    zoom: Double,
+    mapView: MapView,
+): Double {
+    val tiltRatio = (tiltDeg / SYGIC_TILT_DEG).coerceIn(0f, 1f)
+    val scale = 1f + tiltRatio * SYGIC_SCALE_FACTOR
+    val translationYPx = -tiltRatio * viewportHeightPx * SYGIC_TRANSLATION_Y_RATIO
+    val puckCenterFromBottomPx = (PUCK_BOTTOM_PADDING_DP + PUCK_SIZE_DP * 0.47f) * density
+    val puckScreenYPx = viewportHeightPx - puckCenterFromBottomPx
+    val cy = viewportHeightPx * 0.5f
+    val yRelPx = puckScreenYPx - (cy + translationYPx)
+    if (yRelPx <= 0f) return 0.0
+
+    val theta = Math.toRadians(tiltDeg.toDouble())
+    val cosT = cos(theta)
+    val sinT = sin(theta)
+    // Android RenderNode scales graphicsLayer.cameraDistance by 72 dpi
+    val camDistPx = (16f * density * 72f).toDouble()
+    val denom = cosT * camDistPx + yRelPx * sinT
+    if (denom <= 1.0) return 0.0
+    val y1Px = (yRelPx * camDistPx) / denom
+    val yLocalMapPx = (y1Px / scale).coerceIn(0.0, viewportHeightPx * 0.65)
+
+    val projPxPer100m = runCatching { mapView.projection?.metersToPixels(100f) ?: 0f }.getOrDefault(0f)
+    val metersPerPx = if (projPxPer100m > 1f) {
+        100.0 / projPxPer100m.toDouble()
+    } else {
+        (156_543.03392 * cos(Math.toRadians(lat))) / 2.0.pow(zoom)
+    }
+    return (yLocalMapPx * metersPerPx).coerceIn(0.0, 420.0)
+}
+
 private class MapHolder(
     val mapView: MapView,
-    val glowLine: Polyline,
+    val bloomLine: Polyline,
+    val casingLine: Polyline,
     val mainLine: Polyline,
     val destMarker: Marker,
     val vehicleMarker: Marker,
@@ -483,7 +860,7 @@ private fun createVehicleDotDrawable(context: Context, accentColor: Int): Bitmap
     val r = sizePx / 2f
     val halo = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = AndroidColor.argb(
-            95,
+            110,
             AndroidColor.red(accentColor),
             AndroidColor.green(accentColor),
             AndroidColor.blue(accentColor),
@@ -498,20 +875,19 @@ private fun createVehicleDotDrawable(context: Context, accentColor: Int): Bitmap
 }
 
 /**
- * Custom desaturated automotive night-mode color matrix: inverts brightness,
- * tames bright greens/pinks into calm dark charcoal-slate, and shifts slightly cool blue.
+ * Refined obsidian-blue-charcoal automotive night-mode color matrix: high contrast roads,
+ * calm desaturated blocks/parks, and zero glare on car head units at night.
  */
 private fun createAutomotiveDarkMapFilter(): ColorMatrixColorFilter {
     val invert = ColorMatrix(
         floatArrayOf(
-            -0.82f, 0f, 0f, 0f, 215f,
-            0f, -0.82f, 0f, 0f, 222f,
-            0f, 0f, -0.78f, 0f, 236f,
+            -0.88f, 0f, 0f, 0f, 206f,
+            0f, -0.87f, 0f, 0f, 214f,
+            0f, 0f, -0.80f, 0f, 232f,
             0f, 0f, 0f, 1f, 0f,
         )
     )
-    val desaturate = ColorMatrix().apply { setSaturation(0.28f) }
+    val desaturate = ColorMatrix().apply { setSaturation(0.22f) }
     invert.postConcat(desaturate)
     return ColorMatrixColorFilter(invert)
 }
-

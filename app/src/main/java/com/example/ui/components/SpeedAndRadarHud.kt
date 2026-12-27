@@ -124,8 +124,30 @@ fun Speedometer3DGauge(
     )
 
     val surfaceColor = palette.glassSurface
-    val trackColor = if (palette.isDark) Color(0xFF1F2D45) else Color(0xFFCBD8E8)
+    val trackColor = if (palette.isDark) Color(0xFF17243A) else Color(0xFFCBD8E8)
     val tickColor = if (palette.isDark) Color(0x55E2EEFF) else Color(0x550F172A)
+    val arcBrush = when (alertLevel) {
+        AlertLevel.OVERSPEED -> Brush.linearGradient(
+            colors = listOf(Color(0xFFFF6B7A), palette.alertAccent, Color(0xFFDC2626)),
+        )
+        AlertLevel.APPROACHING_RADAR -> Brush.linearGradient(
+            colors = listOf(Color(0xFFFDE68A), palette.cautionAccent, Color(0xFFEA580C)),
+        )
+        AlertLevel.NORMAL -> Brush.linearGradient(
+            colors = listOf(
+                if (palette.isDark) Color(0xFF67F2FF) else Color(0xFF38BDF8),
+                palette.navRibbon,
+                if (palette.isDark) Color(0xFF6366F1) else Color(0xFF0284C7),
+            ),
+        )
+    }
+    val rimBrush = Brush.verticalGradient(
+        colors = listOf(
+            arcColor.copy(alpha = if (alertLevel == AlertLevel.OVERSPEED) 0.95f else 0.72f),
+            arcColor.copy(alpha = if (alertLevel == AlertLevel.OVERSPEED) 0.65f else 0.22f),
+            if (palette.isDark) Color(0x66475569) else Color(0x6694A3B8),
+        ),
+    )
 
     Box(
         contentAlignment = Alignment.Center,
@@ -134,41 +156,61 @@ fun Speedometer3DGauge(
             .graphicsLayer {
                 scaleX = pulse
                 scaleY = pulse
-                shadowElevation = if (palette.isDark) 20f else 14f
+                shadowElevation = if (palette.isDark) 24f else 16f
                 shape = CircleShape
                 clip = false
             }
             .background(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        surfaceColor,
-                        if (palette.isDark) Color(0xEE070B13) else Color(0xF5EBF1F8),
+                        if (palette.isDark) Color(0xF00D1728) else surfaceColor,
+                        if (palette.isDark) Color(0xF5060A13) else Color(0xF5EBF1F8),
                     ),
                 ),
                 shape = CircleShape,
             )
             .border(
-                width = if (alertLevel == AlertLevel.OVERSPEED) 2.5.dp else 1.5.dp,
-                color = arcColor.copy(alpha = if (alertLevel == AlertLevel.OVERSPEED) 0.9f else 0.45f),
+                width = if (alertLevel == AlertLevel.OVERSPEED) 2.5.dp else 1.6.dp,
+                brush = rimBrush,
                 shape = CircleShape,
             ),
     ) {
-        Canvas(modifier = Modifier.fillMaxSize().padding(10.dp)) {
+        Canvas(modifier = Modifier.fillMaxSize().padding(9.dp)) {
             val startAngle = 140f
             val totalSweep = 260f
             val strokeW = size.minDimension * 0.088f
             val arcSize = Size(size.width - strokeW, size.height - strokeW)
             val topLeft = Offset(strokeW / 2f, strokeW / 2f)
+            val cx = size.width / 2f
+            val cy = size.height / 2f
 
-            drawArc(
-                color = arcColor.copy(alpha = 0.24f),
-                startAngle = startAngle,
-                sweepAngle = totalSweep * animatedProgress,
-                useCenter = false,
-                topLeft = topLeft,
-                size = arcSize,
-                style = Stroke(width = strokeW * 1.9f, cap = StrokeCap.Round),
+            // Subtle outer ambient glow pool behind gauge face
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        arcColor.copy(alpha = if (alertLevel == AlertLevel.OVERSPEED) 0.22f else 0.12f),
+                        Color.Transparent,
+                    ),
+                    center = Offset(cx, cy),
+                    radius = size.minDimension * 0.56f,
+                ),
+                radius = size.minDimension * 0.56f,
+                center = Offset(cx, cy),
             )
+
+            // Wide soft bloom behind active sweep arc
+            if (animatedProgress > 0.01f) {
+                drawArc(
+                    color = arcColor.copy(alpha = 0.26f),
+                    startAngle = startAngle,
+                    sweepAngle = totalSweep * animatedProgress,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = Stroke(width = strokeW * 2.15f, cap = StrokeCap.Round),
+                )
+            }
+            // Recessed dial track
             drawArc(
                 color = trackColor,
                 startAngle = startAngle,
@@ -178,25 +220,27 @@ fun Speedometer3DGauge(
                 size = arcSize,
                 style = Stroke(width = strokeW, cap = StrokeCap.Round),
             )
-            drawArc(
-                color = arcColor,
-                startAngle = startAngle,
-                sweepAngle = totalSweep * animatedProgress,
-                useCenter = false,
-                topLeft = topLeft,
-                size = arcSize,
-                style = Stroke(width = strokeW, cap = StrokeCap.Round),
-            )
+            // Primary luminous multi-stop gradient sweep arc
+            if (animatedProgress > 0.01f) {
+                drawArc(
+                    brush = arcBrush,
+                    startAngle = startAngle,
+                    sweepAngle = totalSweep * animatedProgress,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = Stroke(width = strokeW, cap = StrokeCap.Round),
+                )
+            }
 
-            val cx = size.width / 2f
-            val cy = size.height / 2f
+            // Crisp radial dial ticks
             val rOuter = size.minDimension / 2f - strokeW * 1.35f
             for (i in 0..18) {
                 val frac = i / 18f
                 val angleDeg = startAngle + totalSweep * frac
                 val rad = angleDeg * (PI / 180.0)
                 val isMajor = i % 3 == 0
-                val inner = rOuter - (if (isMajor) 9f else 4.5f)
+                val inner = rOuter - (if (isMajor) 9.5f else 4.5f)
                 drawLine(
                     color = if (frac <= animatedProgress) arcColor else tickColor,
                     start = Offset(
@@ -212,14 +256,31 @@ fun Speedometer3DGauge(
                 )
             }
 
+            // Top glass specular sheen crescent
+            drawArc(
+                brush = Brush.verticalGradient(
+                    colors = listOf(Color.White.copy(alpha = if (palette.isDark) 0.18f else 0.35f), Color.Transparent),
+                    startY = 0f,
+                    endY = size.height * 0.42f,
+                ),
+                startAngle = 210f,
+                sweepAngle = 120f,
+                useCenter = false,
+                topLeft = Offset(strokeW * 0.55f, strokeW * 0.45f),
+                size = Size(size.width - strokeW * 1.1f, size.height - strokeW * 1.1f),
+                style = Stroke(width = 3.2f, cap = StrokeCap.Round),
+            )
+
+            // Glowing speed limit marker pin on the arc
             val limAngle = (startAngle + totalSweep * limitRatio) * (PI / 180.0)
             val limR = size.minDimension / 2f - strokeW * 0.5f
             val markerOffset = Offset(
                 cx + (limR * cos(limAngle)).toFloat(),
                 cy + (limR * sin(limAngle)).toFloat(),
             )
-            drawCircle(color = Color.White, radius = strokeW * 0.6f, center = markerOffset)
-            drawCircle(color = palette.alertAccent, radius = strokeW * 0.4f, center = markerOffset)
+            drawCircle(color = palette.alertAccent.copy(alpha = 0.42f), radius = strokeW * 1.02f, center = markerOffset)
+            drawCircle(color = Color.White, radius = strokeW * 0.58f, center = markerOffset)
+            drawCircle(color = palette.alertAccent, radius = strokeW * 0.38f, center = markerOffset)
         }
 
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -275,21 +336,49 @@ fun SpeedLimitSign3D(
                 .size(sizeDp)
                 .scale(signScale)
                 .shadow(
-                    elevation = if (isOverspeed) 18.dp else 10.dp,
+                    elevation = if (isOverspeed) 22.dp else 12.dp,
                     shape = CircleShape,
                     ambientColor = palette.alertAccent,
                     spotColor = palette.alertAccent,
                 )
-                .clip(CircleShape)
-                .background(palette.alertAccent)
-                .padding((sizeDp.value * 0.11f).dp)
+                .border(
+                    width = if (isOverspeed) 2.5.dp else 1.5.dp,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = if (isOverspeed) 0.9f else 0.72f),
+                            if (isOverspeed) palette.alertAccent else Color(0xFF94A3B8),
+                        ),
+                    ),
+                    shape = CircleShape,
+                )
+                .padding(1.5.dp)
                 .clip(CircleShape)
                 .background(
                     brush = Brush.verticalGradient(
-                        colors = listOf(Color.White, Color(0xFFE8EEF5)),
+                        colors = listOf(Color(0xFFFF4D5A), palette.alertAccent, Color(0xFFB91C1C)),
+                    ),
+                )
+                .padding((sizeDp.value * 0.105f).dp)
+                .clip(CircleShape)
+                .background(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(Color.White, Color(0xFFE4ECF6)),
                     ),
                 ),
         ) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth(0.72f)
+                    .height(sizeDp * 0.22f)
+                    .padding(top = 3.dp)
+                    .clip(CircleShape)
+                    .background(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(Color.White.copy(alpha = 0.75f), Color.Transparent),
+                        ),
+                    ),
+            )
             Text(
                 text = limit.toString(),
                 fontFamily = SpaceGroteskFamily,
@@ -323,11 +412,17 @@ fun NextSpeedLimitBadge(
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = palette.glassSurface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(
-            width = if (isLowerThanCurrent) 1.8.dp else 1.2.dp,
-            color = accent,
+            width = if (isLowerThanCurrent) 1.8.dp else 1.3.dp,
+            brush = Brush.linearGradient(
+                colors = listOf(
+                    accent.copy(alpha = 0.95f),
+                    accent.copy(alpha = 0.35f),
+                ),
+            ),
         ),
-        shadowElevation = 10.dp,
+        shadowElevation = 12.dp,
         modifier = modifier.testTag("next_speed_limit_badge"),
     ) {
         Row(
@@ -390,15 +485,25 @@ fun LaneGuidanceStrip(
 ) {
     val palette = CockpitTheme.palette
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(15.dp),
         color = palette.glassSurface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(
+            width = 1.dp,
+            brush = Brush.linearGradient(
+                colors = listOf(
+                    palette.navRibbon.copy(alpha = 0.55f),
+                    MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
+                ),
+            ),
+        ),
+        shadowElevation = 10.dp,
         modifier = modifier,
     ) {
         Row(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
         ) {
             listOf(-1, 0, 1).forEach { lane ->
                 val isActive = lane == laneHint
@@ -410,11 +515,22 @@ fun LaneGuidanceStrip(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(28.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(9.dp))
                         .background(
-                            if (isActive) palette.navRibbon.copy(alpha = 0.25f)
+                            if (isActive) palette.navRibbon.copy(alpha = 0.24f)
                             else Color.Transparent,
+                        )
+                        .then(
+                            if (isActive) {
+                                Modifier.border(
+                                    width = 1.dp,
+                                    color = palette.navRibbon.copy(alpha = 0.72f),
+                                    shape = RoundedCornerShape(9.dp),
+                                )
+                            } else {
+                                Modifier
+                            },
                         ),
                 ) {
                     Icon(
@@ -559,30 +675,62 @@ fun OverspeedEdgeGlow(
     val palette = CockpitTheme.palette
     val infinite = rememberInfiniteTransition(label = "edge_glow")
     val glowAlpha by infinite.animateFloat(
-        initialValue = 0.16f,
-        targetValue = 0.56f,
+        initialValue = 0.14f,
+        targetValue = 0.52f,
         animationSpec = infiniteRepeatable(
-            animation = tween(460, easing = FastOutSlowInEasing),
+            animation = tween(480, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse,
         ),
         label = "glow_alpha",
     )
     if (!isOverspeed) return
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .border(
-                width = 6.dp,
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        palette.alertAccent.copy(alpha = glowAlpha),
-                        palette.alertAccent.copy(alpha = glowAlpha * 0.4f),
-                        palette.alertAccent.copy(alpha = glowAlpha),
+    val crimson = palette.alertAccent
+    Box(modifier = modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .align(Alignment.TopCenter)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(crimson.copy(alpha = glowAlpha), Color.Transparent),
                     ),
                 ),
-                shape = RectangleShape,
-            ),
-    )
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(54.dp)
+                .align(Alignment.BottomCenter)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(Color.Transparent, crimson.copy(alpha = glowAlpha)),
+                    ),
+                ),
+        )
+        Box(
+            modifier = Modifier
+                .width(42.dp)
+                .fillMaxSize()
+                .align(Alignment.CenterStart)
+                .background(
+                    Brush.horizontalGradient(
+                        colors = listOf(crimson.copy(alpha = glowAlpha * 0.9f), Color.Transparent),
+                    ),
+                ),
+        )
+        Box(
+            modifier = Modifier
+                .width(42.dp)
+                .fillMaxSize()
+                .align(Alignment.CenterEnd)
+                .background(
+                    Brush.horizontalGradient(
+                        colors = listOf(Color.Transparent, crimson.copy(alpha = glowAlpha * 0.9f)),
+                    ),
+                ),
+        )
+    }
 }
 
 /**
