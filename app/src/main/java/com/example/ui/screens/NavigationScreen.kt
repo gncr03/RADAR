@@ -122,6 +122,7 @@ fun NavigationScreen(
             Surface(
                 shape = RoundedCornerShape(24.dp),
                 color = palette.glassSurface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 border = BorderStroke(1.2.dp, palette.navRibbon.copy(alpha = 0.55f)),
                 shadowElevation = 12.dp,
                 modifier = Modifier.fillMaxWidth(),
@@ -220,6 +221,7 @@ fun NavigationScreen(
                 Surface(
                     shape = RoundedCornerShape(22.dp),
                     color = palette.glassSurface,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
                     shadowElevation = 16.dp,
                     modifier = Modifier
@@ -463,6 +465,7 @@ fun NavigationScreen(
             Surface(
                 shape = RoundedCornerShape(26.dp),
                 color = palette.glassSurface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 border = BorderStroke(1.5.dp, palette.navRibbon.copy(alpha = 0.65f)),
                 shadowElevation = 16.dp,
                 modifier = Modifier
@@ -607,6 +610,7 @@ fun NavigationScreen(
             Surface(
                 shape = RoundedCornerShape(22.dp),
                 color = palette.glassSurface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
                 shadowElevation = 12.dp,
                 modifier = Modifier

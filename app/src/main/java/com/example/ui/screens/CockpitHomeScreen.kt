@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,12 +15,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddAlert
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.EvStation
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.GpsFixed
 import androidx.compose.material.icons.rounded.GpsOff
@@ -36,7 +39,6 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.TurnLeft
 import androidx.compose.material.icons.rounded.TurnRight
 import androidx.compose.material.icons.rounded.ViewInAr
-import androidx.compose.material.icons.rounded.EvStation
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -86,7 +88,9 @@ fun CockpitHomeScreen(
     val palette = CockpitTheme.palette
     val is3D = state.settings.cameraMode == CameraMode.PERSPECTIVE_3D
 
-    Box(modifier = modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val isWide = maxWidth >= 640.dp
+
         // 1. Real Turkey OpenStreetMap tilted 3D driving view
         TurkeyMapView(
             state = state,
@@ -97,19 +101,20 @@ fun CockpitHomeScreen(
         // 2. Overspeed full-edge crimson vignette
         OverspeedEdgeGlow(isOverspeed = state.isOverspeed)
 
-        // 3. Top HUD: Active Navigation Turn Banner OR Standby Current Location Card
+        // 3. Top HUD: Active Navigation Turn Banner OR Compact Standby Current Location Card
         Column(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
         ) {
             if (state.isNavigating && state.activeDestination != null) {
                 val dest = state.activeDestination
                 Surface(
                     shape = RoundedCornerShape(22.dp),
                     color = palette.glassSurface,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     border = BorderStroke(1.2.dp, palette.navRibbon.copy(alpha = 0.65f)),
                     shadowElevation = 12.dp,
                     modifier = Modifier
@@ -153,6 +158,7 @@ fun CockpitHomeScreen(
                                     text = state.currentManeuverText,
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -216,6 +222,7 @@ fun CockpitHomeScreen(
                 // STANDBY MODE: Real Current Location Info Card + "Nereye?" Search Trigger
                 StandbyLocationCard(
                     state = state,
+                    isWide = isWide,
                     onOpenSearch = onOpenSearch,
                     onQuickPoiSearch = onQuickPoiSearch,
                     onRequestLocationAction = onRequestLocationAction,
@@ -234,11 +241,12 @@ fun CockpitHomeScreen(
             horizontalAlignment = Alignment.End,
             modifier = Modifier
                 .align(Alignment.CenterEnd)
-                .padding(end = 12.dp),
+                .padding(end = 14.dp, top = if (isWide) 48.dp else 0.dp),
         ) {
             Surface(
                 shape = CircleShape,
                 color = palette.glassSurface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 border = BorderStroke(1.dp, palette.navRibbon.copy(alpha = 0.7f)),
                 shadowElevation = 8.dp,
                 modifier = Modifier
@@ -259,6 +267,7 @@ fun CockpitHomeScreen(
             Surface(
                 shape = CircleShape,
                 color = palette.glassSurface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
                 shadowElevation = 8.dp,
                 modifier = Modifier
@@ -279,6 +288,7 @@ fun CockpitHomeScreen(
             Surface(
                 shape = CircleShape,
                 color = palette.glassSurface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
                 shadowElevation = 8.dp,
                 modifier = Modifier
@@ -306,6 +316,7 @@ fun CockpitHomeScreen(
             Surface(
                 shape = CircleShape,
                 color = palette.cautionContainer.copy(alpha = 0.94f),
+                contentColor = palette.cautionAccent,
                 border = BorderStroke(1.5.dp, palette.cautionAccent),
                 shadowElevation = 8.dp,
                 modifier = Modifier
@@ -324,46 +335,86 @@ fun CockpitHomeScreen(
             }
         }
 
-        // 5. Bottom Docked Real GPS 3D Speedometer, Current Speed Limit Sign & Nearest Radar Pill
+        // 5. Bottom Docked Real GPS 3D Speedometer, ALWAYS-VISIBLE Speed Limit Sign, Next Limit & Radar Pill
         Row(
             verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 14.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
         ) {
-            Speedometer3DGauge(
-                speed = state.displaySpeed,
-                speedLimit = state.displaySpeedLimit,
-                unitLabel = state.settings.speedUnit.label,
-                alertLevel = state.alertLevel,
-                sizeDp = 152.dp,
-            )
+            Row(
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Speedometer3DGauge(
+                    speed = state.displaySpeed,
+                    speedLimit = state.displaySpeedLimit,
+                    unitLabel = state.settings.speedUnit.label,
+                    alertLevel = state.alertLevel,
+                    sizeDp = if (isWide) 136.dp else 148.dp,
+                )
+
+                // Always show Current Speed Limit Sign & Upcoming Next Speed Limit side-by-side
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalAlignment = Alignment.Start,
+                ) {
+                    state.displayNextSpeedLimit?.let { nextLim ->
+                        NextSpeedLimitBadge(
+                            nextLimit = nextLim,
+                            distanceMeters = state.nextSpeedLimitDistanceM ?: 0,
+                            isLowerThanCurrent = state.isUpcomingLimitLower,
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SpeedLimitSign3D(
+                            limit = state.displaySpeedLimit,
+                            isOverspeed = state.isOverspeed,
+                            sizeDp = 74.dp,
+                        )
+                        if (state.currentRoadName.isNotBlank() && isWide) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = palette.glassSurface,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
+                            ) {
+                                Text(
+                                    text = state.currentRoadName,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .widthIn(max = 220.dp)
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
 
             Column(
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (state.isNavigating) {
-                    SpeedLimitSign3D(
-                        limit = state.displaySpeedLimit,
-                        isOverspeed = state.isOverspeed,
-                        sizeDp = 76.dp,
-                    )
-                }
-
-                // Compass & current street chip in standby mode
-                if (!state.isNavigating && state.hasLocationFix) {
+                if (state.hasLocationFix) {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = palette.glassSurface,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Explore,
@@ -375,7 +426,7 @@ fun CockpitHomeScreen(
                                 text = TurkeyGeoService.compassDirection(state.headingDegrees),
                                 fontFamily = JetBrainsMonoFamily,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp,
+                                fontSize = 13.sp,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             state.altitudeMeters?.let { alt ->
@@ -394,6 +445,7 @@ fun CockpitHomeScreen(
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = palette.glassSurface,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
                         border = BorderStroke(
                             width = 1.dp,
                             color = if (nearest.distanceMeters <= state.settings.radarAlertDistanceM) {
@@ -406,18 +458,19 @@ fun CockpitHomeScreen(
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                         ) {
                             Text(
                                 text = nearest.radar.type.shortLabel.uppercase(),
                                 style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
                                 color = palette.cautionAccent,
                             )
                             Text(
                                 text = TurkeyGeoService.formatDistance(nearest.distanceMeters / 1000.0),
                                 fontFamily = JetBrainsMonoFamily,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp,
+                                fontSize = 13.sp,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                         }
@@ -431,6 +484,7 @@ fun CockpitHomeScreen(
 @Composable
 private fun StandbyLocationCard(
     state: CockpitUiState,
+    isWide: Boolean,
     onOpenSearch: () -> Unit,
     onQuickPoiSearch: (String, String) -> Unit,
     onRequestLocationAction: () -> Unit,
@@ -442,9 +496,10 @@ private fun StandbyLocationCard(
     Surface(
         shape = RoundedCornerShape(24.dp),
         color = palette.glassSurface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(
             width = 1.2.dp,
-            color = if (needsAction) palette.cautionAccent.copy(alpha = 0.8f)
+            color = if (needsAction) palette.cautionAccent.copy(alpha = 0.85f)
             else palette.navRibbon.copy(alpha = 0.55f),
         ),
         shadowElevation = 12.dp,
@@ -454,78 +509,165 @@ private fun StandbyLocationCard(
     ) {
         Column(
             verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = if (isWide) 10.dp else 14.dp),
         ) {
-            // Live Location Header
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = if (needsAction) palette.cautionContainer else palette.safeContainer,
-                    modifier = Modifier.size(44.dp),
+            if (isWide) {
+                // Wide car head unit: sleek single horizontal row for Address + Search trigger!
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        if (state.isResolvingAddress || (state.gpsStatus == GpsStatus.SEARCHING && !state.hasLocationFix)) {
-                            CircularProgressIndicator(
-                                strokeWidth = 2.dp,
+                    LocationBadgeIcon(state = state, needsAction = needsAction)
+                    Column(modifier = Modifier.weight(0.95f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "BULUNDUĞUNUZ YER",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (needsAction) palette.cautionAccent else palette.safeAccent,
+                            )
+                            state.gpsAccuracyMeters?.let { acc ->
+                                Text(
+                                    text = "±${acc.toInt()}m",
+                                    fontFamily = JetBrainsMonoFamily,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        Text(
+                            text = if (needsAction) state.gpsStatusText else state.currentAddress.title,
+                            fontFamily = SpaceGroteskFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = if (needsAction) "GPS erişimini açın" else state.currentAddress.subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    // Side-by-side "Nereye?" search trigger on car dash
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .weight(1.0f)
+                            .height(48.dp)
+                            .testTag("standby_search_trigger")
+                            .clickable(onClick = onOpenSearch),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 14.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = "Adres ara",
+                                tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(20.dp),
                             )
-                        } else {
-                            Icon(
-                                imageVector = when (state.gpsStatus) {
-                                    GpsStatus.ACTIVE -> Icons.Rounded.LocationOn
-                                    GpsStatus.SEARCHING -> Icons.Rounded.GpsFixed
-                                    else -> Icons.Rounded.GpsOff
-                                },
-                                contentDescription = null,
-                                tint = if (needsAction) palette.cautionAccent else palette.safeAccent,
-                                modifier = Modifier.size(24.dp),
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = "Nereye gitmek istersiniz?",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
                 }
+            } else {
+                // Compact phone layout
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    LocationBadgeIcon(state = state, needsAction = needsAction)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "BULUNDUĞUNUZ YER",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (needsAction) palette.cautionAccent else palette.safeAccent,
+                            )
+                            state.gpsAccuracyMeters?.let { acc ->
+                                Text(
+                                    text = "±${acc.toInt()}m",
+                                    fontFamily = JetBrainsMonoFamily,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        Text(
+                            text = if (needsAction) state.gpsStatusText else state.currentAddress.title,
+                            fontFamily = SpaceGroteskFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = if (needsAction) {
+                                "Gerçek konum ve hız için GPS erişimini açın"
+                            } else {
+                                state.currentAddress.subtitle
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
 
-                Column(modifier = Modifier.weight(1f)) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("standby_search_trigger")
+                        .clickable(onClick = onOpenSearch),
+                ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp),
                     ) {
-                        Text(
-                            text = "BULUNDUĞUNUZ YER",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = if (needsAction) palette.cautionAccent else palette.safeAccent,
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = "Adres ara",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
                         )
-                        state.gpsAccuracyMeters?.let { acc ->
-                            Text(
-                                text = "±${acc.toInt()}m",
-                                fontFamily = JetBrainsMonoFamily,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "Nereye gitmek istersiniz?",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
-                    Text(
-                        text = if (needsAction) state.gpsStatusText else state.currentAddress.title,
-                        fontFamily = SpaceGroteskFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = if (needsAction) {
-                            "Gerçek konum ve hız için GPS erişimini açın"
-                        } else {
-                            state.currentAddress.subtitle
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                 }
             }
 
@@ -549,39 +691,9 @@ private fun StandbyLocationCard(
                 }
             }
 
-            // "Nereye?" tap-to-search bar
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("standby_search_trigger")
-                    .clickable(onClick = onOpenSearch),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 14.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = "Adres ara",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                        text = "Nereye gitmek istersiniz?",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            // Quick nearby POI chips for drivers
+            // Quick nearby POI chips
             Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
@@ -590,6 +702,7 @@ private fun StandbyLocationCard(
                     Surface(
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.surfaceContainer,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
                         modifier = Modifier
                             .height(48.dp)
@@ -598,14 +711,14 @@ private fun StandbyLocationCard(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            modifier = Modifier.padding(horizontal = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp),
                         ) {
                             Icon(
                                 imageVector = poiIcon(poi.category),
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(18.dp),
                             )
                             Text(
                                 text = poi.label,
@@ -615,6 +728,39 @@ private fun StandbyLocationCard(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LocationBadgeIcon(
+    state: CockpitUiState,
+    needsAction: Boolean,
+) {
+    val palette = CockpitTheme.palette
+    Surface(
+        shape = CircleShape,
+        color = if (needsAction) palette.cautionContainer else palette.safeContainer,
+        modifier = Modifier.size(44.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            if (state.isResolvingAddress || (state.gpsStatus == GpsStatus.SEARCHING && !state.hasLocationFix)) {
+                CircularProgressIndicator(
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(20.dp),
+                )
+            } else {
+                Icon(
+                    imageVector = when (state.gpsStatus) {
+                        GpsStatus.ACTIVE -> Icons.Rounded.LocationOn
+                        GpsStatus.SEARCHING -> Icons.Rounded.GpsFixed
+                        else -> Icons.Rounded.GpsOff
+                    },
+                    contentDescription = null,
+                    tint = if (needsAction) palette.cautionAccent else palette.safeAccent,
+                    modifier = Modifier.size(24.dp),
+                )
             }
         }
     }

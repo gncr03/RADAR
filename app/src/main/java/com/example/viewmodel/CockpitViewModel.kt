@@ -209,12 +209,17 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
                 nextLimitDistM = stepInfo.nextLimitDistM
                 nextLimitRoad = stepInfo.nextLimitRoadName
 
-                if (nextLimit != null && nextLimitDistM != null && nextLimit < currentLimit && nextLimitDistM in 60..450) {
+                if (nextLimit != null && nextLimitDistM != null && nextLimitDistM in 60..500) {
                     val key = "${nextLimitRoad}_$nextLimit"
                     if (lastNextLimitAnnouncedKey != key) {
                         lastNextLimitAnnouncedKey = key
                         if (prev.settings.voiceAlertsEnabled) {
-                            voiceManager.speak("Yaklaşık $nextLimitDistM metre sonra hız sınırı $nextLimit kilometre.")
+                            val spoken = if (nextLimit < currentLimit) {
+                                "Dikkat, yaklaşık $nextLimitDistM metre sonra hız sınırı $nextLimit kilometreye düşüyor."
+                            } else {
+                                "Yaklaşık $nextLimitDistM metre sonra hız sınırı $nextLimit kilometre."
+                            }
+                            voiceManager.speak(spoken)
                         }
                     }
                 }
@@ -223,11 +228,6 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
             remKm = ((safeTotal - progressM) / 1000f).coerceAtLeast(0.05f)
             val effectiveKmh = if (reading.speedKmh >= 12f) reading.speedKmh else 42f
             etaMin = ((remKm / effectiveKmh) * 60f).toInt().coerceAtLeast(1)
-        } else if (!prev.isNavigating) {
-            // Standby mode: keep next limit clear unless driving on a known road
-            nextLimit = null
-            nextLimitDistM = null
-            nextLimitRoad = null
         }
 
         val recenterVer = if (!didAutoCenterFirstFix) {
@@ -306,13 +306,83 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
         reverseGeoJob = viewModelScope.launch {
             _uiState.update { it.copy(isResolvingAddress = true) }
             val info = TurkeyGeoService.reverseGeocode(lat, lon)
+            val instantStreetLimit = TurkeyGeoService.inferLimitFromRoadName(
+                info.road.ifBlank { info.title }
+            )
             _uiState.update { state ->
                 state.copy(
                     currentAddress = info,
                     isResolvingAddress = false,
                     currentRoadName = if (!state.isNavigating && info.road.isNotBlank()) info.road
                     else state.currentRoadName.ifBlank { info.title },
+                    speedLimitKmh = if (!state.isNavigating) instantStreetLimit else state.speedLimitKmh,
                 )
+            }
+
+            // Refine standby road speed limit from real OSM maxspeed/highway class
+            if (!_uiState.value.isNavigating) {
+                val (osmLimit, osmRoad) = TurkeyGeoService.fetchOsmRoadSpeedLimit(
+                    lat = lat,
+                    lon = lon,
+                    fallbackRoadName = info.road.ifBlank { info.title },
+                )
+                _uiState.update { state ->
+                    if (!state.isNavigating) {
+                        state.copy(
+                            speedLimitKmh = osmLimit,
+                            currentRoadName = osmRoad.ifBlank { state.currentRoadName },
+                        )
+                    } else {
+                        state
+                    }
+                }
+
+                // Look ahead ~220m along heading when moving to preview upcoming road speed limit
+                val curSpeed = _uiState.value.currentSpeedKmh
+                val curHeading = _uiState.value.headingDegrees
+                if (curSpeed >= 12f) {
+                    val ahead = TurkeyGeoService.offsetCoordinate(lat, lon, curHeading, 220.0)
+                    val (aheadLimit, aheadRoad) = TurkeyGeoService.fetchOsmRoadSpeedLimit(
+                        lat = ahead.lat,
+                        lon = ahead.lon,
+                        fallbackRoadName = "",
+                    )
+                    if (aheadLimit != osmLimit) {
+                        _uiState.update { state ->
+                            if (!state.isNavigating) {
+                                state.copy(
+                                    nextSpeedLimitKmh = aheadLimit,
+                                    nextSpeedLimitDistanceM = 220,
+                                    nextSpeedLimitRoadName = aheadRoad.ifBlank { "Önümüzdeki Yol" },
+                                )
+                            } else {
+                                state
+                            }
+                        }
+                        val key = "ahead_${aheadRoad}_$aheadLimit"
+                        if (lastNextLimitAnnouncedKey != key && _uiState.value.settings.voiceAlertsEnabled) {
+                            lastNextLimitAnnouncedKey = key
+                            val spoken = if (aheadLimit < osmLimit) {
+                                "Dikkat, yaklaşık 220 metre sonra hız sınırı $aheadLimit kilometreye düşüyor."
+                            } else {
+                                "Yaklaşık 220 metre sonra hız sınırı $aheadLimit kilometre."
+                            }
+                            voiceManager.speak(spoken)
+                        }
+                    } else {
+                        _uiState.update { state ->
+                            if (!state.isNavigating) {
+                                state.copy(
+                                    nextSpeedLimitKmh = null,
+                                    nextSpeedLimitDistanceM = null,
+                                    nextSpeedLimitRoadName = null,
+                                )
+                            } else {
+                                state
+                            }
+                        }
+                    }
+                }
             }
         }
     }

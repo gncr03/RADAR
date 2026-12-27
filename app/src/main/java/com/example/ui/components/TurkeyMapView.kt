@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.Path as AndroidPath
 import android.graphics.drawable.BitmapDrawable
@@ -155,11 +157,11 @@ fun TurkeyMapView(
     var lastAppliedRouteVersion by remember { mutableIntStateOf(-1) }
     var lastAppliedRadarVersion by remember { mutableIntStateOf(-1) }
 
-    // Apply dark/light color matrix & route stroke theme cleanly
+    // Apply sleek automotive dark-slate color filter (no harsh neon purple parks) & route theme
     LaunchedEffect(isDark) {
         val mv = mapHolder.mapView
         mv.overlayManager.tilesOverlay.setColorFilter(
-            if (isDark) TilesOverlay.INVERT_COLORS else null
+            if (isDark) createAutomotiveDarkMapFilter() else null
         )
         mapHolder.glowLine.outlinePaint.color = if (isDark) {
             AndroidColor.argb(120, 34, 211, 238)
@@ -340,7 +342,7 @@ fun TurkeyMapView(
                 accentColor = arrowColor,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 175.dp)
+                    .padding(bottom = 112.dp)
                     .size(72.dp),
             )
         }
@@ -494,3 +496,22 @@ private fun createVehicleDotDrawable(context: Context, accentColor: Int): Bitmap
     canvas.drawCircle(r, r, r * 0.42f, inner)
     return BitmapDrawable(context.resources, bmp)
 }
+
+/**
+ * Custom desaturated automotive night-mode color matrix: inverts brightness,
+ * tames bright greens/pinks into calm dark charcoal-slate, and shifts slightly cool blue.
+ */
+private fun createAutomotiveDarkMapFilter(): ColorMatrixColorFilter {
+    val invert = ColorMatrix(
+        floatArrayOf(
+            -0.82f, 0f, 0f, 0f, 215f,
+            0f, -0.82f, 0f, 0f, 222f,
+            0f, 0f, -0.78f, 0f, 236f,
+            0f, 0f, 0f, 1f, 0f,
+        )
+    )
+    val desaturate = ColorMatrix().apply { setSaturation(0.28f) }
+    invert.postConcat(desaturate)
+    return ColorMatrixColorFilter(invert)
+}
+

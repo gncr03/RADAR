@@ -392,30 +392,28 @@ private fun WideHeadUnitLayout(
                 onGpsPillTap = onLocationAction,
             )
 
-            Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                Box(modifier = Modifier.weight(1.1f).fillMaxHeight()) {
-                    CockpitHomeScreen(
-                        state = state,
-                        onToggleCameraMode = { viewModel.toggleCameraMode() },
-                        onReportRadar = { viewModel.reportMobileRadar() },
-                        onOpenTurkeyMap = { viewModel.selectTab(CockpitTab.NAVIGATION) },
-                        onOpenSearch = { viewModel.openSearchScreen() },
-                        onQuickPoiSearch = { query, label ->
-                            viewModel.searchNearbyCategory(query, label, openMapTab = true)
-                        },
-                        onStopNavigation = { viewModel.stopNavigation() },
-                        onRequestLocationAction = onLocationAction,
-                        onRecenterVehicle = { viewModel.recenterOnVehicle() },
-                    )
-                }
-
-                Surface(
-                    color = MaterialTheme.colorScheme.background,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-                    modifier = Modifier.weight(1.05f).fillMaxHeight(),
-                ) {
-                    when (state.selectedTab) {
-                        CockpitTab.COCKPIT, CockpitTab.NAVIGATION -> NavigationScreen(
+            // Full-screen single active tab on car head units (no cramped split-screen)
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                AnimatedContent(
+                    targetState = state.selectedTab,
+                    transitionSpec = { fadeIn() togetherWith fadeOut() },
+                    label = "wide_tab_content",
+                ) { tab ->
+                    when (tab) {
+                        CockpitTab.COCKPIT -> CockpitHomeScreen(
+                            state = state,
+                            onToggleCameraMode = { viewModel.toggleCameraMode() },
+                            onReportRadar = { viewModel.reportMobileRadar() },
+                            onOpenTurkeyMap = { viewModel.selectTab(CockpitTab.NAVIGATION) },
+                            onOpenSearch = { viewModel.openSearchScreen() },
+                            onQuickPoiSearch = { query, label ->
+                                viewModel.searchNearbyCategory(query, label, openMapTab = true)
+                            },
+                            onStopNavigation = { viewModel.stopNavigation() },
+                            onRequestLocationAction = onLocationAction,
+                            onRecenterVehicle = { viewModel.recenterOnVehicle() },
+                        )
+                        CockpitTab.NAVIGATION -> NavigationScreen(
                             state = state,
                             onSearchQueryChanged = { viewModel.onSearchQueryChanged(it) },
                             onSearchAndRouteNearest = { viewModel.searchAndRouteNearest(it) },
@@ -714,6 +712,7 @@ private fun FloatingUpdateBanner(
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = palette.glassSurface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
             border = BorderStroke(1.5.dp, accent),
             shadowElevation = 16.dp,
             modifier = Modifier.fillMaxWidth().testTag("floating_update_banner"),
