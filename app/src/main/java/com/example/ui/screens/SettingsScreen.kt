@@ -57,10 +57,15 @@ import com.example.model.GpsStatus
 import com.example.model.SpeedUnit
 import com.example.model.ThemeMode
 import com.example.model.UpdateUiState
+import com.example.model.SharedLocation
 import com.example.service.AppUpdateChecker
 import com.example.service.SpeedLocationManager
+import com.example.ui.components.PhoneToCarSettingsCard
 import com.example.ui.theme.CockpitTheme
 import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.viewmodel.PhoneSyncActionState
+import com.example.viewmodel.SharedLocationsUiState
+import com.google.firebase.auth.FirebaseUser
 
 @Composable
 fun SettingsScreen(
@@ -70,6 +75,13 @@ fun SettingsScreen(
     onCheckUpdates: (String) -> Unit,
     onStartUpdateDownload: () -> Unit,
     onInstallDownloadedApk: (apkPath: String, tagName: String) -> Unit,
+    currentUser: FirebaseUser?,
+    sharedLocationsState: SharedLocationsUiState?,
+    phoneSyncActionState: PhoneSyncActionState?,
+    onSendLocationToCar: (String) -> Unit,
+    onRouteSharedLocation: (SharedLocation) -> Unit,
+    onDeleteSharedLocation: (String) -> Unit,
+    onClearPhoneSyncFeedback: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -119,6 +131,21 @@ fun SettingsScreen(
                 text = "Kokpit Ayarları",
                 style = MaterialTheme.typography.headlineMedium,
                 color = MaterialTheme.colorScheme.onBackground,
+            )
+        }
+
+        // Phone to Car Cloud Location Sync Card
+        item {
+            PhoneToCarSettingsCard(
+                currentUser = currentUser,
+                settings = state.settings,
+                locationsState = sharedLocationsState,
+                actionState = phoneSyncActionState,
+                onUpdateSettings = onUpdateSettings,
+                onSendToCar = onSendLocationToCar,
+                onRouteLocally = onRouteSharedLocation,
+                onDeleteLocation = onDeleteSharedLocation,
+                onClearFeedback = onClearPhoneSyncFeedback,
             )
         }
 

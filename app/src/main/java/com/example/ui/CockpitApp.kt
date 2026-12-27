@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.GpsOff
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.PhonelinkSetup
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SystemUpdate
@@ -76,16 +77,27 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.R
+import com.example.data.SharedLocationRepository
 import com.example.model.CockpitTab
 import com.example.model.CockpitUiState
 import com.example.model.GpsStatus
+import com.example.model.SharedLocation
 import com.example.model.UpdateUiState
 import com.example.service.AppUpdateChecker
 import com.example.service.SpeedLocationManager
+import com.example.ui.auth.attemptAutoSignIn
 import com.example.ui.components.BigRadarEdsOverlay
+import com.example.ui.components.IncomingCloudLocationBanner
+import com.example.ui.components.PhoneToCarDialog
 import com.example.ui.components.VoiceCommandOverlay
+import com.example.ui.components.authStateFlow
 import com.example.ui.screens.CockpitHomeScreen
 import com.example.ui.screens.NavigationScreen
 import com.example.ui.screens.RadarAlertsScreen
@@ -94,6 +106,14 @@ import com.example.ui.theme.CockpitTheme
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.SpaceGroteskFamily
 import com.example.viewmodel.CockpitViewModel
+import com.example.viewmodel.PhoneSyncActionState
+import com.example.viewmodel.PhoneSyncViewModel
+import com.example.viewmodel.SharedLocationsUiState
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
+import androidx.compose.runtime.key
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -106,6 +126,33 @@ fun CockpitApp(
 ) {
     val context = LocalContext.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val pendingExternalShare by viewModel.pendingExternalShare.collectAsStateWithLifecycle()
+    val incomingCloudLocation by viewModel.incomingCloudLocation.collectAsStateWithLifecycle()
+
+    val auth = remember { Firebase.auth }
+    val currentUser by auth.authStateFlow()
+        .collectAsStateWithLifecycle(initialValue = auth.currentUser)
+
+    var showPhoneSyncDialog by remember { mutableStateOf(false) }
+    var dialogPrefilledLink by remember { mutableStateOf("") }
+
+    // Silent Google One-Tap / authorized-account restore on startup
+    LaunchedEffect(Unit) {
+        if (auth.currentUser == null) {
+            attemptAutoSignIn(context)
+        }
+    }
+
+    // Handle external WhatsApp / geo: / Maps share when unauthenticated (local route + prompt sign-in)
+    LaunchedEffect(pendingExternalShare, currentUser) {
+        val raw = pendingExternalShare ?: return@LaunchedEffect
+        if (currentUser == null) {
+            val consumed = viewModel.consumeExternalShare() ?: return@LaunchedEffect
+            dialogPrefilledLink = consumed
+            viewModel.routeFromExternalText(consumed)
+            viewModel.notifyToast("Konum burada açıldı. Araca göndermek için Google ile giriş yapın.")
+        }
+    }
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
@@ -174,6 +221,132 @@ fun CockpitApp(
         }
     }
 
+    // Auth-gated PhoneSyncViewModel scoping: zero Firestore listeners exist before Google Sign-In
+    val activeUser = currentUser
+    if (activeUser != null) {
+        key(activeUser.uid) {
+            val phoneSyncVm: PhoneSyncViewModel = viewModel(
+                key = activeUser.uid,
+                factory = viewModelFactory {
+                    initializer {
+                        val app = checkNotNull(this[APPLICATION_KEY]) {
+                            "APPLICATION_KEY missing from CreationExtras"
+                        }
+                        val db = FirebaseFirestore.getInstance(
+                            app.getString(R.string.firestore_database_id)
+                        )
+                        PhoneSyncViewModel(
+                            repository = SharedLocationRepository(db),
+                            currentUserId = activeUser.uid,
+                        )
+                    }
+                },
+            )
+            val locationsState by phoneSyncVm.locationsState.collectAsStateWithLifecycle()
+            val actionState by phoneSyncVm.actionState.collectAsStateWithLifecycle()
+
+            // Listen for newly arrived locations pushed from the phone
+            LaunchedEffect(locationsState, state.settings.receiveSharedLocations, state.settings.autoRouteSharedLocations) {
+                if (!state.settings.receiveSharedLocations) return@LaunchedEffect
+                val success = locationsState as? SharedLocationsUiState.Success ?: return@LaunchedEffect
+                val incoming = phoneSyncVm.claimNewPendingLocation(success.items) ?: return@LaunchedEffect
+                phoneSyncVm.markLocationOpened(incoming.id)
+                viewModel.onIncomingCloudLocation(incoming, autoRoute = state.settings.autoRouteSharedLocations)
+            }
+
+            // When signed in and user shares from WhatsApp -> VeloDrive, push straight to car queue
+            LaunchedEffect(pendingExternalShare) {
+                val raw = pendingExternalShare ?: return@LaunchedEffect
+                val consumed = viewModel.consumeExternalShare() ?: return@LaunchedEffect
+                dialogPrefilledLink = consumed
+                showPhoneSyncDialog = true
+                phoneSyncVm.sendRawLocationToCloud(
+                    rawText = consumed,
+                    originLat = state.currentLat,
+                    originLon = state.currentLon,
+                    defaultSenderLabel = "WhatsApp Konumu",
+                    onSent = { parsed ->
+                        viewModel.notifyToast("Araca gönderildi: ${parsed.title}")
+                    },
+                )
+            }
+
+            CockpitShellContent(
+                state = state,
+                clockText = clockText,
+                isDarkActive = isDarkActive,
+                onLocationAction = handleLocationAction,
+                viewModel = viewModel,
+                currentUser = activeUser,
+                sharedLocationsState = locationsState,
+                phoneSyncActionState = actionState,
+                incomingCloudLocation = incomingCloudLocation,
+                showPhoneSyncDialog = showPhoneSyncDialog,
+                dialogPrefilledLink = dialogPrefilledLink,
+                onOpenPhoneSync = {
+                    phoneSyncVm.clearFeedback()
+                    showPhoneSyncDialog = true
+                },
+                onDismissPhoneSync = { showPhoneSyncDialog = false },
+                onSendLocationToCar = { raw ->
+                    phoneSyncVm.sendRawLocationToCloud(
+                        rawText = raw,
+                        originLat = state.currentLat,
+                        originLon = state.currentLon,
+                    )
+                },
+                onRouteSharedLocation = { loc ->
+                    phoneSyncVm.markLocationOpened(loc.id)
+                    viewModel.routeToCoordinates(loc.lat, loc.lon, loc.title, loc.senderLabel, announce = true)
+                    viewModel.selectTab(CockpitTab.COCKPIT)
+                },
+                onDeleteSharedLocation = { phoneSyncVm.deleteLocation(it) },
+                onClearPhoneSyncFeedback = { phoneSyncVm.clearFeedback() },
+            )
+        }
+    } else {
+        CockpitShellContent(
+            state = state,
+            clockText = clockText,
+            isDarkActive = isDarkActive,
+            onLocationAction = handleLocationAction,
+            viewModel = viewModel,
+            currentUser = null,
+            sharedLocationsState = null,
+            phoneSyncActionState = null,
+            incomingCloudLocation = incomingCloudLocation,
+            showPhoneSyncDialog = showPhoneSyncDialog,
+            dialogPrefilledLink = dialogPrefilledLink,
+            onOpenPhoneSync = { showPhoneSyncDialog = true },
+            onDismissPhoneSync = { showPhoneSyncDialog = false },
+            onSendLocationToCar = {},
+            onRouteSharedLocation = {},
+            onDeleteSharedLocation = {},
+            onClearPhoneSyncFeedback = {},
+        )
+    }
+}
+
+@Composable
+private fun CockpitShellContent(
+    state: CockpitUiState,
+    clockText: String,
+    isDarkActive: Boolean,
+    onLocationAction: () -> Unit,
+    viewModel: CockpitViewModel,
+    currentUser: FirebaseUser?,
+    sharedLocationsState: SharedLocationsUiState?,
+    phoneSyncActionState: PhoneSyncActionState?,
+    incomingCloudLocation: SharedLocation?,
+    showPhoneSyncDialog: Boolean,
+    dialogPrefilledLink: String,
+    onOpenPhoneSync: () -> Unit,
+    onDismissPhoneSync: () -> Unit,
+    onSendLocationToCar: (String) -> Unit,
+    onRouteSharedLocation: (SharedLocation) -> Unit,
+    onDeleteSharedLocation: (String) -> Unit,
+    onClearPhoneSyncFeedback: () -> Unit,
+) {
     Surface(
         color = MaterialTheme.colorScheme.background,
         contentColor = MaterialTheme.colorScheme.onBackground,
@@ -188,16 +361,34 @@ fun CockpitApp(
                     state = state,
                     clockText = clockText,
                     isDarkActive = isDarkActive,
-                    onLocationAction = handleLocationAction,
+                    isCloudConnected = currentUser != null,
+                    onOpenPhoneSync = onOpenPhoneSync,
+                    onLocationAction = onLocationAction,
                     viewModel = viewModel,
+                    currentUser = currentUser,
+                    sharedLocationsState = sharedLocationsState,
+                    phoneSyncActionState = phoneSyncActionState,
+                    onSendLocationToCar = onSendLocationToCar,
+                    onRouteSharedLocation = onRouteSharedLocation,
+                    onDeleteSharedLocation = onDeleteSharedLocation,
+                    onClearPhoneSyncFeedback = onClearPhoneSyncFeedback,
                 )
             } else {
                 CompactPhoneLayout(
                     state = state,
                     clockText = clockText,
                     isDarkActive = isDarkActive,
-                    onLocationAction = handleLocationAction,
+                    isCloudConnected = currentUser != null,
+                    onOpenPhoneSync = onOpenPhoneSync,
+                    onLocationAction = onLocationAction,
                     viewModel = viewModel,
+                    currentUser = currentUser,
+                    sharedLocationsState = sharedLocationsState,
+                    phoneSyncActionState = phoneSyncActionState,
+                    onSendLocationToCar = onSendLocationToCar,
+                    onRouteSharedLocation = onRouteSharedLocation,
+                    onDeleteSharedLocation = onDeleteSharedLocation,
+                    onClearPhoneSyncFeedback = onClearPhoneSyncFeedback,
                 )
             }
         }
@@ -252,6 +443,17 @@ fun CockpitApp(
             )
         }
 
+        // Incoming Remote Location Banner (Phone -> Car)
+        IncomingCloudLocationBanner(
+            location = if (!state.voiceOverlayVisible) incomingCloudLocation else null,
+            onStartRoute = { viewModel.acceptIncomingCloudBanner() },
+            onDismiss = { viewModel.dismissIncomingCloudBanner() },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(top = 60.dp, start = 14.dp, end = 14.dp),
+        )
+
         // Hands-free Voice Command Overlay
         VoiceCommandOverlay(
             visible = state.voiceOverlayVisible,
@@ -261,6 +463,22 @@ fun CockpitApp(
             onRunQuickCommand = { cmd -> viewModel.processVoiceCommand(cmd) },
             onDismiss = { viewModel.closeVoiceOverlay() },
         )
+
+        if (showPhoneSyncDialog) {
+            PhoneToCarDialog(
+                currentUser = currentUser,
+                settings = state.settings,
+                locationsState = sharedLocationsState,
+                actionState = phoneSyncActionState,
+                prefilledLink = dialogPrefilledLink,
+                onUpdateSettings = { viewModel.updateSettings(it) },
+                onSendToCar = onSendLocationToCar,
+                onRouteLocally = onRouteSharedLocation,
+                onDeleteLocation = onDeleteSharedLocation,
+                onClearFeedback = onClearPhoneSyncFeedback,
+                onDismiss = onDismissPhoneSync,
+            )
+        }
     }
     }
 }
@@ -270,14 +488,25 @@ private fun CompactPhoneLayout(
     state: CockpitUiState,
     clockText: String,
     isDarkActive: Boolean,
+    isCloudConnected: Boolean,
+    onOpenPhoneSync: () -> Unit,
     onLocationAction: () -> Unit,
     viewModel: CockpitViewModel,
+    currentUser: FirebaseUser?,
+    sharedLocationsState: SharedLocationsUiState?,
+    phoneSyncActionState: PhoneSyncActionState?,
+    onSendLocationToCar: (String) -> Unit,
+    onRouteSharedLocation: (SharedLocation) -> Unit,
+    onDeleteSharedLocation: (String) -> Unit,
+    onClearPhoneSyncFeedback: () -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         TopTelemetryStrip(
             state = state,
             clockText = clockText,
             isDarkActive = isDarkActive,
+            isCloudConnected = isCloudConnected,
+            onOpenPhoneSync = onOpenPhoneSync,
             onToggleTheme = { viewModel.toggleThemeMode() },
             onGpsPillTap = onLocationAction,
             modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
@@ -331,6 +560,13 @@ private fun CompactPhoneLayout(
                         onCheckUpdates = { viewModel.checkForUpdates(it) },
                         onStartUpdateDownload = { viewModel.startUpdateDownload() },
                         onInstallDownloadedApk = { path, tag -> viewModel.installDownloadedApk(path, tag) },
+                        currentUser = currentUser,
+                        sharedLocationsState = sharedLocationsState,
+                        phoneSyncActionState = phoneSyncActionState,
+                        onSendLocationToCar = onSendLocationToCar,
+                        onRouteSharedLocation = onRouteSharedLocation,
+                        onDeleteSharedLocation = onDeleteSharedLocation,
+                        onClearPhoneSyncFeedback = onClearPhoneSyncFeedback,
                     )
                 }
             }
@@ -349,8 +585,17 @@ private fun WideHeadUnitLayout(
     state: CockpitUiState,
     clockText: String,
     isDarkActive: Boolean,
+    isCloudConnected: Boolean,
+    onOpenPhoneSync: () -> Unit,
     onLocationAction: () -> Unit,
     viewModel: CockpitViewModel,
+    currentUser: FirebaseUser?,
+    sharedLocationsState: SharedLocationsUiState?,
+    phoneSyncActionState: PhoneSyncActionState?,
+    onSendLocationToCar: (String) -> Unit,
+    onRouteSharedLocation: (SharedLocation) -> Unit,
+    onDeleteSharedLocation: (String) -> Unit,
+    onClearPhoneSyncFeedback: () -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -420,6 +665,8 @@ private fun WideHeadUnitLayout(
                 state = state,
                 clockText = clockText,
                 isDarkActive = isDarkActive,
+                isCloudConnected = isCloudConnected,
+                onOpenPhoneSync = onOpenPhoneSync,
                 onToggleTheme = { viewModel.toggleThemeMode() },
                 onGpsPillTap = onLocationAction,
             )
@@ -473,6 +720,13 @@ private fun WideHeadUnitLayout(
                             onCheckUpdates = { viewModel.checkForUpdates(it) },
                             onStartUpdateDownload = { viewModel.startUpdateDownload() },
                             onInstallDownloadedApk = { path, tag -> viewModel.installDownloadedApk(path, tag) },
+                            currentUser = currentUser,
+                            sharedLocationsState = sharedLocationsState,
+                            phoneSyncActionState = phoneSyncActionState,
+                            onSendLocationToCar = onSendLocationToCar,
+                            onRouteSharedLocation = onRouteSharedLocation,
+                            onDeleteSharedLocation = onDeleteSharedLocation,
+                            onClearPhoneSyncFeedback = onClearPhoneSyncFeedback,
                         )
                     }
                 }
@@ -486,6 +740,8 @@ private fun TopTelemetryStrip(
     state: CockpitUiState,
     clockText: String,
     isDarkActive: Boolean,
+    isCloudConnected: Boolean,
+    onOpenPhoneSync: () -> Unit,
     onToggleTheme: () -> Unit,
     onGpsPillTap: () -> Unit,
     modifier: Modifier = Modifier,
@@ -517,18 +773,20 @@ private fun TopTelemetryStrip(
             horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 4.dp),
+                .padding(horizontal = 10.dp, vertical = 4.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f),
             ) {
                 Text(
-                    text = "VeloDrive TR",
+                    text = "VeloDrive",
                     fontFamily = SpaceGroteskFamily,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 18.sp,
+                    fontSize = 17.sp,
                     color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
                 )
                 Surface(
                     shape = CircleShape,
@@ -543,7 +801,7 @@ private fun TopTelemetryStrip(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.padding(horizontal = 10.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp),
                     ) {
                         Icon(
                             imageVector = pillIcon,
@@ -556,6 +814,7 @@ private fun TopTelemetryStrip(
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = pillAccent,
+                            maxLines = 1,
                         )
                     }
                 }
@@ -563,15 +822,27 @@ private fun TopTelemetryStrip(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(0.dp),
             ) {
                 Text(
                     text = clockText,
                     fontFamily = JetBrainsMonoFamily,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
+                    fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
+                IconButton(
+                    onClick = onOpenPhoneSync,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("phone_sync_top_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PhonelinkSetup,
+                        contentDescription = "Telefondan araca konum aktarımı",
+                        tint = if (isCloudConnected) palette.safeAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 IconButton(
                     onClick = onToggleTheme,
                     modifier = Modifier

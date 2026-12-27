@@ -26,11 +26,13 @@ import com.example.model.UpdateUiState
 import com.example.model.VoiceUiState
 import com.example.service.AppUpdateChecker
 import com.example.service.GpsReading
+import com.example.service.LocationLinkParser
 import com.example.service.ReleaseInfo
 import com.example.service.SpeedLocationManager
 import com.example.service.TurkeyGeoService
 import com.example.service.UpdateCheckJobService
 import com.example.service.VoiceAndAlertManager
+import com.example.model.SharedLocation
 import java.io.File
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -55,6 +57,12 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
         )
     )
     val uiState: StateFlow<CockpitUiState> = _uiState.asStateFlow()
+
+    private val _pendingExternalShare = MutableStateFlow<String?>(null)
+    val pendingExternalShare: StateFlow<String?> = _pendingExternalShare.asStateFlow()
+
+    private val _incomingCloudLocation = MutableStateFlow<SharedLocation?>(null)
+    val incomingCloudLocation: StateFlow<SharedLocation?> = _incomingCloudLocation.asStateFlow()
 
     val voiceManager = VoiceAndAlertManager(
         context = application,
@@ -1436,6 +1444,121 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
         if (_uiState.value.settings.voiceAlertsEnabled) {
             voiceManager.speak(response)
         }
+    }
+
+    // --- External Share & Cloud Phone-to-Car Routing ---
+
+    fun onExternalShareReceived(rawText: String) {
+        val clean = rawText.trim()
+        if (clean.isEmpty()) return
+        _pendingExternalShare.value = clean
+    }
+
+    fun consumeExternalShare(): String? {
+        val value = _pendingExternalShare.value
+        _pendingExternalShare.value = null
+        return value
+    }
+
+    fun routeFromExternalText(rawText: String) {
+        val originLat = _uiState.value.currentLat
+        val originLon = _uiState.value.currentLon
+        showToast("Paylaşılan konum çözümleniyor…")
+        viewModelScope.launch {
+            val parsed = LocationLinkParser.parse(rawText, originLat, originLon, "WhatsApp Konumu")
+            if (parsed == null) {
+                showToast("Konum bağlantısı okunamadı. Harita aramasını kullanın.")
+                return@launch
+            }
+            routeToCoordinates(
+                lat = parsed.lat,
+                lon = parsed.lon,
+                title = parsed.title,
+                subtitle = parsed.senderLabel,
+                announce = true,
+            )
+        }
+    }
+
+    fun onIncomingCloudLocation(location: SharedLocation, autoRoute: Boolean) {
+        val settings = _uiState.value.settings
+        _incomingCloudLocation.value = location
+        if (settings.soundAlertsEnabled) voiceManager.playRadarChime(isUrgent = false)
+        if (settings.hapticAlertsEnabled) voiceManager.vibrateAlert(isUrgent = false)
+
+        if (autoRoute) {
+            if (settings.voiceAlertsEnabled) {
+                voiceManager.speak("Telefondan yeni konum geldi: ${location.title}. Rota başlatılıyor.", flush = true)
+            }
+            routeToCoordinates(
+                lat = location.lat,
+                lon = location.lon,
+                title = location.title,
+                subtitle = location.senderLabel,
+                announce = false,
+            )
+            selectTab(CockpitTab.COCKPIT)
+            showToast("Telefondan konum geldi: ${location.title}")
+        } else {
+            if (settings.voiceAlertsEnabled) {
+                voiceManager.speak("Telefondan yeni konum geldi: ${location.title}.", flush = true)
+            }
+        }
+    }
+
+    fun acceptIncomingCloudBanner() {
+        val loc = _incomingCloudLocation.value ?: return
+        _incomingCloudLocation.value = null
+        routeToCoordinates(
+            lat = loc.lat,
+            lon = loc.lon,
+            title = loc.title,
+            subtitle = loc.senderLabel,
+            announce = true,
+        )
+        selectTab(CockpitTab.COCKPIT)
+    }
+
+    fun dismissIncomingCloudBanner() {
+        _incomingCloudLocation.value = null
+    }
+
+    fun routeToCoordinates(
+        lat: Double,
+        lon: Double,
+        title: String,
+        subtitle: String,
+        announce: Boolean = true,
+    ) {
+        val originLat = _uiState.value.currentLat
+        val originLon = _uiState.value.currentLon
+        val distKm = TurkeyGeoService.haversineKm(originLat, originLon, lat, lon).toFloat().coerceAtLeast(0.1f)
+        val dest = NavigationDestination(
+            id = "shared_${lat.toString().take(8)}_${lon.toString().take(8)}",
+            name = title.ifBlank { "Paylaşılan Konum" },
+            subtitle = subtitle.ifBlank { "Telefondan Gönderildi" },
+            geoQuery = "$lat,$lon",
+            lat = lat,
+            lon = lon,
+            totalDistanceKm = distKm,
+            etaMinutes = ((distKm / 50f) * 60f).toInt().coerceAtLeast(1),
+            nextManeuver = "Ana yoldan devam et",
+            maneuverDistanceM = 0,
+            nextStreet = title,
+            isRightTurn = lon >= originLon,
+        )
+        _uiState.update {
+            it.copy(
+                searchQuery = dest.name,
+                searchResults = emptyList(),
+                searchStatusMessage = null,
+            )
+        }
+        fetchAndApplyRoute(dest, announce = announce, zoomToRoute = true)
+    }
+
+    fun notifyToast(message: String) {
+        showToast(message)
     }
 
     private fun showToast(message: String) {

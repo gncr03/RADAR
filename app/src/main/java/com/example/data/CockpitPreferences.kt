@@ -31,6 +31,8 @@ class CockpitPreferences(private val context: Context) {
         val GITHUB_REPO = stringPreferencesKey("github_repo")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
         val AUTO_DOWNLOAD_UPDATES = booleanPreferencesKey("auto_download_updates")
+        val RECEIVE_SHARED_LOCATIONS = booleanPreferencesKey("receive_shared_locations")
+        val AUTO_ROUTE_SHARED_LOCATIONS = booleanPreferencesKey("auto_route_shared_locations")
     }
 
     val settingsFlow: Flow<CockpitSettings> = context.cockpitDataStore.data
@@ -57,6 +59,8 @@ class CockpitPreferences(private val context: Context) {
                 githubRepo = (prefs[Keys.GITHUB_REPO] ?: "").ifBlank { com.example.BuildConfig.GITHUB_REPO },
                 autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
                 autoDownloadUpdates = prefs[Keys.AUTO_DOWNLOAD_UPDATES] ?: true,
+                receiveSharedLocations = prefs[Keys.RECEIVE_SHARED_LOCATIONS] ?: true,
+                autoRouteSharedLocations = prefs[Keys.AUTO_ROUTE_SHARED_LOCATIONS] ?: true,
             )
         }
 
@@ -73,6 +77,8 @@ class CockpitPreferences(private val context: Context) {
             prefs[Keys.GITHUB_REPO] = settings.githubRepo
             prefs[Keys.AUTO_CHECK_UPDATES] = settings.autoCheckUpdates
             prefs[Keys.AUTO_DOWNLOAD_UPDATES] = settings.autoDownloadUpdates
+            prefs[Keys.RECEIVE_SHARED_LOCATIONS] = settings.receiveSharedLocations
+            prefs[Keys.AUTO_ROUTE_SHARED_LOCATIONS] = settings.autoRouteSharedLocations
         }
     }
 }

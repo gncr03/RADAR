@@ -1,0 +1,67 @@
+{
+  "entities": {
+    "SharedLocation": {
+      "title": "Shared Location",
+      "description": "A location shared from the user's phone (WhatsApp, Google Maps link, geo URI, or pasted coordinates) to their car head unit signed into the same Google account.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Human-readable destination label."
+        },
+        "rawText": {
+          "type": "string",
+          "description": "Original shared WhatsApp/Maps text or URL."
+        },
+        "lat": {
+          "type": "number",
+          "description": "Destination latitude (-90..90)."
+        },
+        "lon": {
+          "type": "number",
+          "description": "Destination longitude (-180..180)."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "opened", "dismissed"],
+          "description": "Delivery status for the car head unit queue."
+        },
+        "senderLabel": {
+          "type": "string",
+          "description": "Short label describing the sending device or source."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": [
+        "userId",
+        "title",
+        "rawText",
+        "lat",
+        "lon",
+        "status",
+        "senderLabel",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/sharedLocations/{locationId}": {
+      "schema": { "$ref": "#/entities/SharedLocation" },
+      "description": "Per-user isolated remote location queue syncing phone shares to the car head unit."
+    }
+  }
+}

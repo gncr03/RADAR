@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -21,6 +22,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (savedInstanceState == null) {
+            handleIncomingShareIntent(intent)
+        }
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
             val systemDark = isSystemInDarkTheme()
@@ -57,6 +61,28 @@ class MainActivity : ComponentActivity() {
                     isDarkActive = isDark,
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingShareIntent(intent)
+    }
+
+    private fun handleIncomingShareIntent(intent: Intent?) {
+        if (intent == null) return
+        val extracted = when (intent.action) {
+            Intent.ACTION_SEND -> {
+                val text = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty().trim()
+                val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty().trim()
+                listOf(subject, text).filter { it.isNotBlank() }.distinct().joinToString(" ")
+            }
+            Intent.ACTION_VIEW -> intent.dataString.orEmpty().trim()
+            else -> ""
+        }
+        if (extracted.isNotBlank()) {
+            viewModel.onExternalShareReceived(extracted)
         }
     }
 }

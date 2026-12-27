@@ -1,0 +1,73 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidStatus(status) {
+      return status in ['pending', 'opened', 'dismissed'];
+    }
+
+    function isValidSharedLocation(data, userId) {
+      return data.keys().hasAll([
+          'userId',
+          'title',
+          'rawText',
+          'lat',
+          'lon',
+          'status',
+          'senderLabel',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'title',
+          'rawText',
+          'lat',
+          'lon',
+          'status',
+          'senderLabel',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.userId == userId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.rawText is string && data.rawText.size() <= 1000
+        && data.lat is number && data.lat >= -90.0 && data.lat <= 90.0
+        && data.lon is number && data.lon >= -180.0 && data.lon <= 180.0
+        && isValidStatus(data.status)
+        && data.senderLabel is string && data.senderLabel.size() >= 1 && data.senderLabel.size() <= 80
+        && data.createdAt is timestamp && data.createdAt <= request.time
+        && data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidStatusUpdate(incoming, existing) {
+      return incoming.diff(existing).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && incoming.userId == existing.userId
+        && incoming.createdAt == existing.createdAt
+        && isValidStatus(incoming.status)
+        && incoming.updatedAt is timestamp && incoming.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/sharedLocations/{locationId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId);
+      allow create: if isOwner(userId)
+        && isValidSharedLocation(request.resource.data, userId)
+        && request.resource.data.status == 'pending';
+      allow update: if isOwner(userId)
+        && isValidStatusUpdate(request.resource.data, resource.data);
+      allow delete: if isOwner(userId);
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -169,6 +169,8 @@ data class CockpitSettings(
     val githubRepo: String = "",
     val autoCheckUpdates: Boolean = true,
     val autoDownloadUpdates: Boolean = true,
+    val receiveSharedLocations: Boolean = true,
+    val autoRouteSharedLocations: Boolean = true,
 )
 
 data class UpcomingRadarUi(

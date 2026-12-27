@@ -48,4 +48,10 @@
     <string name="cd_center_location">Konumuma odaklan</string>
     <string name="cd_turkey_map_view">Tüm Türkiye haritası</string>
     <string name="cd_stop_route">Rotayı sonlandır</string>
+
+    <!-- Phone to Car Cloud Sync -->
+    <string name="phone_sync_title">Telefondan Araca Konum</string>
+    <string name="cd_phone_sync">Telefondan araca konum aktarımı</string>
+    <string name="google_sign_in_label">Google ile Giriş Yap</string>
+    <string name="send_to_car_button">Arabaya Gönder</string>
 </resources>
