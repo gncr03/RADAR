@@ -31,10 +31,12 @@ enum class ThemeMode(val label: String) {
 }
 
 enum class RadarType(val label: String, val shortLabel: String) {
-    FIXED_CAMERA("Sabit Hız Radarı", "Sabit"),
+    FIXED_CAMERA("Sabit Hız Radarı (EDS)", "EDS"),
     AVERAGE_CORRIDOR("Ortalama Hız Koridoru", "Koridor"),
     MOBILE_RADAR("Mobil Radar", "Mobil"),
-    RED_LIGHT("Kırmızı Işık Kamerası", "Işık"),
+    RED_LIGHT("Kırmızı Işık EDS", "Işık EDS"),
+    TRAFFIC_CHECK("Trafik / Polis Kontrolü", "Kontrol"),
+    SAFETY_ZONE("Okul / Yaya Güvenlik Bölgesi", "Güvenlik"),
 }
 
 data class LatLon(
@@ -84,6 +86,19 @@ data class RadarPoint(
     val lat: Double,
     val lon: Double,
     val userReported: Boolean = false,
+    val source: String = "base", // "live_osm", "user", "base"
+    val penaltyHint: String = "",
+    val directionDegrees: Float? = null,
+    val reportedAtMs: Long = 0L,
+)
+
+data class RadarSyncState(
+    val isSyncing: Boolean = false,
+    val liveCount: Int = 0,
+    val totalCount: Int = 0,
+    val lastSyncedAtMs: Long = 0L,
+    val isFromCache: Boolean = false,
+    val lastError: String? = null,
 )
 
 data class RouteAlternative(
@@ -210,7 +225,7 @@ data class CockpitSettings(
     val voiceAlertsEnabled: Boolean = true,
     val soundAlertsEnabled: Boolean = true,
     val hapticAlertsEnabled: Boolean = true,
-    val radarAlertDistanceM: Int = 600,
+    val radarAlertDistanceM: Int = 800,
     val speedToleranceKmh: Int = 5,
     val cameraMode: CameraMode = CameraMode.PERSPECTIVE_3D,
     val githubRepo: String = "",
@@ -258,7 +273,9 @@ data class CockpitUiState(
     val isBigRadarOverlayVisible: Boolean = false,
     val activeRadarAlertTitle: String? = null,
     val activeRadarLimitKmh: Int? = null,
+    val activeRadarPenaltyHint: String? = null,
     val isUrgentRadarAlert: Boolean = false,
+    val radarSyncState: RadarSyncState = RadarSyncState(),
     val isNavigating: Boolean = false,
     val activeDestination: NavigationDestination? = null,
     val routePolyline: List<LatLon> = emptyList(),

@@ -285,16 +285,17 @@ fun TurkeyMapView(
             val mv = mapHolder.mapView
             mapHolder.radarMarkers.forEach { mv.overlays.remove(it) }
             mapHolder.radarMarkers.clear()
-            state.upcomingRadars.forEach { item ->
+            state.upcomingRadars.take(120).forEach { item ->
                 val icon = when (item.radar.type) {
-                    RadarType.RED_LIGHT -> drawables.radarRed
-                    RadarType.AVERAGE_CORRIDOR -> drawables.radarBlue
+                    RadarType.RED_LIGHT, RadarType.TRAFFIC_CHECK -> drawables.radarRed
+                    RadarType.AVERAGE_CORRIDOR, RadarType.SAFETY_ZONE -> drawables.radarBlue
                     RadarType.FIXED_CAMERA, RadarType.MOBILE_RADAR -> drawables.radarAmber
                 }
+                val penaltyPart = item.radar.penaltyHint.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
                 val marker = Marker(mv).apply {
                     position = GeoPoint(item.radar.lat, item.radar.lon)
                     title = item.radar.title
-                    snippet = "${item.radar.type.label} · Limit ${item.radar.speedLimitKmh} km/s"
+                    snippet = "${item.radar.type.label} · Limit ${item.radar.speedLimitKmh} km/s$penaltyPart"
                     setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
                     this.icon = icon
                 }

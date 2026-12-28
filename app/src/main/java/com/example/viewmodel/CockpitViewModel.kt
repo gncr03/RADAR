@@ -1,6 +1,11 @@
 package com.example.viewmodel
 
 import android.app.Application
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -19,6 +24,7 @@ import com.example.model.NavigationDestination
 import com.example.model.OfflineMapDownloadState
 import com.example.model.OfflineMapPack
 import com.example.model.RadarPoint
+import com.example.model.RadarSyncState
 import com.example.model.RadarType
 import com.example.model.RouteAlternative
 import com.example.model.RouteStep
@@ -29,6 +35,7 @@ import com.example.model.UpdateUiState
 import com.example.model.VoiceUiState
 import com.example.service.AppUpdateChecker
 import com.example.service.GpsReading
+import com.example.service.LiveRadarSyncService
 import com.example.service.LocationLinkParser
 import com.example.service.OfflineTurkeyMapManager
 import com.example.service.ReleaseInfo
@@ -38,6 +45,7 @@ import com.example.service.UpdateCheckJobService
 import com.example.service.VoiceAndAlertManager
 import com.example.model.SharedLocation
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -50,8 +58,10 @@ import java.util.Locale
 class CockpitViewModel(application: Application) : AndroidViewModel(application) {
 
     private val prefs = CockpitPreferences(application)
+    private val userRadars = mutableListOf<RadarPoint>()
+    private val liveRadars = mutableListOf<RadarPoint>()
     private val radars = mutableListOf<RadarPoint>().apply {
-        addAll(CockpitFixtures.initialRadars)
+        addAll(LiveRadarSyncService.mergeAndDeduplicate(emptyList(), emptyList(), CockpitFixtures.initialRadars))
     }
 
     private val _uiState = MutableStateFlow(
@@ -131,7 +141,12 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
     private var routeJob: Job? = null
     private var updateDownloadJob: Job? = null
     private var offlineMapJob: Job? = null
+    private var radarSyncJob: Job? = null
     private var latestReleaseInfo: ReleaseInfo? = null
+    private var lastRadarSyncLat = Double.NaN
+    private var lastRadarSyncLon = Double.NaN
+    private var lastRadarSyncWallMs = 0L
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     init {
         viewModelScope.launch {
@@ -156,6 +171,39 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
         // Configure persistent offline map storage & load initial storage/connectivity status
         OfflineTurkeyMapManager.configurePersistentStorage(application)
         refreshOfflineMapStatus()
+        registerConnectivityMonitor(application)
+
+        // Load persisted live EDS cache + user-reported mobile radars immediately for offline safety
+        val cachedLive = LiveRadarSyncService.loadLiveCache(application)
+        val cachedUser = LiveRadarSyncService.loadUserRadars(application)
+        if (cachedLive != null) {
+            liveRadars.clear()
+            liveRadars.addAll(cachedLive.points)
+            lastRadarSyncLat = cachedLive.centerLat
+            lastRadarSyncLon = cachedLive.centerLon
+            lastRadarSyncWallMs = cachedLive.syncedAtMs
+        }
+        if (cachedUser.isNotEmpty()) {
+            userRadars.clear()
+            userRadars.addAll(cachedUser)
+        }
+        rebuildMergedRadars(
+            isFromCache = cachedLive != null && cachedLive.points.isNotEmpty(),
+            syncedAtMs = cachedLive?.syncedAtMs ?: 0L,
+        )
+
+        // Continuous online EDS & radar updater: keeps data fresh every 3 minutes whenever online
+        viewModelScope.launch {
+            delay(1_200L)
+            syncLiveRadarsNow(force = false)
+            while (true) {
+                delay(180_000L)
+                val st = _uiState.value
+                if (!st.isDeviceOffline && !st.settings.offlineMapMode) {
+                    syncLiveRadarsNow(force = true)
+                }
+            }
+        }
 
         // Initialize radar distances around default/initial coordinate
         recomputeNearbyRadars(
@@ -347,6 +395,9 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
         // Reverse geocode driver's real street/district/city when moved enough or periodically
         maybeReverseGeocode(reading.latitude, reading.longitude, nowMs)
 
+        // Keep EDS / radar points continuously up-to-date while moving across Turkey online
+        maybeAutoSyncRadarsForLocation(reading.latitude, reading.longitude)
+
         if (arrived && activeDest != null) {
             stopNavigation(announce = false)
             val msg = "Hedefe ulaştınız: ${activeDest.name}"
@@ -537,20 +588,27 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
         }.sortedBy { it.distanceMeters }
 
         val nearest = upcoming.firstOrNull()
-        val alertDistance = state.settings.radarAlertDistanceM
+        // Speed-adaptive early-warning distance: extend automatically up to 1200 m at highway speeds
+        val baseAlertDistance = state.settings.radarAlertDistanceM.coerceAtLeast(300)
+        val effectiveAlertDistance = when {
+            speedKmh >= 100f -> maxOf(baseAlertDistance, 1200)
+            speedKmh >= 75f -> maxOf(baseAlertDistance, 950)
+            else -> baseAlertDistance
+        }
         val isApproachingRadar = state.hasLocationFix &&
             nearest != null &&
-            nearest.distanceMeters <= alertDistance
+            nearest.distanceMeters <= effectiveAlertDistance
 
         // Re-arm radars once driver moves far past them
         upcoming.forEach { entry ->
-            if (entry.distanceMeters > alertDistance + 400) {
+            if (entry.distanceMeters > effectiveAlertDistance + 450) {
                 announcedRadarIds.remove(entry.radar.id)
                 announcedRadarUrgentIds.remove(entry.radar.id)
             }
         }
 
-        val isUrgentRadar = isApproachingRadar && nearest != null && nearest.distanceMeters <= 220
+        val urgentThresholdM = if (speedKmh >= 90f) 360 else 260
+        val isUrgentRadar = isApproachingRadar && nearest != null && nearest.distanceMeters <= urgentThresholdM
 
         val tolerance = state.settings.speedToleranceKmh
         val isOverspeed = speedKmh > (speedLimitKmh + tolerance) && speedKmh >= 10f
@@ -562,11 +620,14 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
         }
 
         val radarTypeText = nearest?.let { radarEdsDisplayTitle(it.radar.type) }.orEmpty()
+        val radarPenaltyHint = nearest?.let {
+            it.radar.penaltyHint.ifBlank { LiveRadarSyncService.defaultPenaltyHint(it.radar.type) }
+        }
         val bannerMsg = when (alertLevel) {
             AlertLevel.OVERSPEED ->
                 "Hız sınırı aşıldı! Mevcut limit $speedLimitKmh ${state.settings.speedUnit.label}."
             AlertLevel.APPROACHING_RADAR ->
-                nearest?.let { "$radarTypeText · ${it.distanceMeters} m mesafede (Limit ${it.radar.speedLimitKmh})" }
+                nearest?.let { "$radarTypeText · ${it.distanceMeters} m · Limit ${it.radar.speedLimitKmh}" }
             AlertLevel.NORMAL -> null
         }
 
@@ -586,19 +647,20 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
 
         if (isApproachingRadar && nearest != null) {
             val spokenType = radarEdsSpokenLabel(nearest.radar.type)
+            val penaltyReminder = LiveRadarSyncService.spokenPenaltyReminder(nearest.radar.type)
             if (isUrgentRadar) {
                 if (announcedRadarUrgentIds.add(nearest.radar.id)) {
                     announcedRadarIds.add(nearest.radar.id)
                     triggerAlertFeedback(
                         isUrgent = true,
-                        spoken = "Dikkat! $spokenType çok yaklaştı, ${nearest.distanceMeters} metre. Hız sınırı ${nearest.radar.speedLimitKmh} kilometre.",
+                        spoken = "Dikkat! $spokenType çok yaklaştı, ${nearest.distanceMeters} metre. $penaltyReminder Hız sınırı ${nearest.radar.speedLimitKmh} kilometre.",
                         settings = state.settings,
                     )
                 }
             } else if (announcedRadarIds.add(nearest.radar.id)) {
                 triggerAlertFeedback(
                     isUrgent = false,
-                    spoken = "Dikkat, ${nearest.distanceMeters} metre ileride $spokenType. Hız sınırı ${nearest.radar.speedLimitKmh} kilometre.",
+                    spoken = "Dikkat, ${nearest.distanceMeters} metre ileride $spokenType. $penaltyReminder Hız sınırı ${nearest.radar.speedLimitKmh} kilometre.",
                     settings = state.settings,
                 )
             }
@@ -609,7 +671,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
                 lastOverspeedVoiceMs = nowMs
                 triggerAlertFeedback(
                     isUrgent = true,
-                    spoken = "Dikkat! Hız sınırını aştınız. Limit $speedLimitKmh kilometre, lütfen yavaşlayın.",
+                    spoken = "Dikkat! Hız sınırını aştınız. Ceza riski ve güvenliğiniz için yavaşlayın. Limit $speedLimitKmh kilometre.",
                     settings = state.settings,
                 )
             }
@@ -626,6 +688,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
                 isBigRadarOverlayVisible = showBigOverlay,
                 activeRadarAlertTitle = if (isApproachingRadar) radarTypeText else null,
                 activeRadarLimitKmh = if (isApproachingRadar) nearest?.radar?.speedLimitKmh else null,
+                activeRadarPenaltyHint = if (isApproachingRadar) radarPenaltyHint else null,
                 isUrgentRadarAlert = isUrgentRadar || isOverspeed,
             )
         }
@@ -651,6 +714,8 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
         RadarType.AVERAGE_CORRIDOR -> "EDS / HIZ KORİDORU"
         RadarType.RED_LIGHT -> "EDS / KIRMIZI IŞIK"
         RadarType.MOBILE_RADAR -> "MOBİL RADAR"
+        RadarType.TRAFFIC_CHECK -> "TRAFİK / POLİS KONTROLÜ"
+        RadarType.SAFETY_ZONE -> "OKUL / YAYA GÜVENLİK BÖLGESİ"
     }
 
     private fun radarEdsSpokenLabel(type: RadarType): String = when (type) {
@@ -658,6 +723,8 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
         RadarType.AVERAGE_CORRIDOR -> "E D S ortalama hız koridoru"
         RadarType.RED_LIGHT -> "kırmızı ışık E D S kamerası"
         RadarType.MOBILE_RADAR -> "mobil radar"
+        RadarType.TRAFFIC_CHECK -> "trafik ve polis kontrol noktası"
+        RadarType.SAFETY_ZONE -> "okul ve yaya güvenlik bölgesi"
     }
 
     private fun maybeSpeakTurnInstruction(stepInfo: StepResolution) {
@@ -1120,9 +1187,139 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // --- Real GPS Radar Actions ---
+    // --- Real GPS & Live Online EDS / Radar Actions ---
+
+    private fun rebuildMergedRadars(
+        isFromCache: Boolean = _uiState.value.radarSyncState.isFromCache,
+        syncedAtMs: Long = _uiState.value.radarSyncState.lastSyncedAtMs,
+        lastError: String? = null,
+    ) {
+        val merged = LiveRadarSyncService.mergeAndDeduplicate(
+            userRadars = userRadars,
+            liveRadars = liveRadars,
+            baseRadars = CockpitFixtures.initialRadars,
+        )
+        radars.clear()
+        radars.addAll(merged)
+        _uiState.update {
+            it.copy(
+                radarVersion = it.radarVersion + 1,
+                radarSyncState = it.radarSyncState.copy(
+                    isSyncing = false,
+                    liveCount = liveRadars.size + userRadars.size,
+                    totalCount = merged.size,
+                    lastSyncedAtMs = syncedAtMs,
+                    isFromCache = isFromCache,
+                    lastError = lastError,
+                ),
+            )
+        }
+    }
+
+    private fun maybeAutoSyncRadarsForLocation(lat: Double, lon: Double) {
+        val st = _uiState.value
+        if (st.isDeviceOffline || st.settings.offlineMapMode) return
+        val distMovedKm = if (lastRadarSyncLat.isNaN() || lastRadarSyncLon.isNaN()) {
+            Double.MAX_VALUE
+        } else {
+            TurkeyGeoService.haversineKm(lastRadarSyncLat, lastRadarSyncLon, lat, lon)
+        }
+        val ageMs = System.currentTimeMillis() - lastRadarSyncWallMs
+        if (distMovedKm >= 10.0 || ageMs >= 180_000L) {
+            syncLiveRadarsNow(force = false)
+        }
+    }
+
+    fun syncLiveRadarsNow(force: Boolean = true) {
+        if (radarSyncJob?.isActive == true) return
+        val st = _uiState.value
+        if (st.isDeviceOffline || st.settings.offlineMapMode) {
+            if (force) showToast("Çevrimdışı moddasınız. Kayıtlı EDS ve radar noktaları aktif.")
+            return
+        }
+        val targetLat = st.currentLat
+        val targetLon = st.currentLon
+        val nowWall = System.currentTimeMillis()
+        if (!force && !lastRadarSyncLat.isNaN() && !lastRadarSyncLon.isNaN()) {
+            val distKm = TurkeyGeoService.haversineKm(lastRadarSyncLat, lastRadarSyncLon, targetLat, targetLon)
+            if (distKm < 10.0 && (nowWall - lastRadarSyncWallMs) < 120_000L) return
+        }
+
+        _uiState.update {
+            it.copy(
+                radarSyncState = it.radarSyncState.copy(isSyncing = true, lastError = null)
+            )
+        }
+        radarSyncJob = viewModelScope.launch {
+            try {
+                val res = LiveRadarSyncService.fetchLiveRadarsAround(targetLat, targetLon)
+                res.onSuccess { syncResult ->
+                    lastRadarSyncLat = syncResult.centerLat
+                    lastRadarSyncLon = syncResult.centerLon
+                    lastRadarSyncWallMs = syncResult.syncedAtMs
+                    liveRadars.clear()
+                    liveRadars.addAll(syncResult.points)
+                    LiveRadarSyncService.saveLiveCache(getApplication(), syncResult)
+                    rebuildMergedRadars(
+                        isFromCache = false,
+                        syncedAtMs = syncResult.syncedAtMs,
+                        lastError = null,
+                    )
+                    val cur = _uiState.value
+                    recomputeNearbyRadars(cur.currentLat, cur.currentLon, cur.currentSpeedKmh, cur.speedLimitKmh)
+                    if (force) {
+                        showToast("Canlı EDS ve radar noktaları güncellendi (${syncResult.points.size} nokta).")
+                    }
+                }.onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            radarSyncState = it.radarSyncState.copy(
+                                isSyncing = false,
+                                isFromCache = liveRadars.isNotEmpty(),
+                                lastError = "Bağlantı zayıf, önbellek kullanılıyor",
+                            )
+                        )
+                    }
+                    if (force) {
+                        showToast("Canlı servise ulaşılamadı. Kayıtlı radar noktaları korunuyor.")
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            }
+        }
+    }
+
+    private fun registerConnectivityMonitor(app: Application) {
+        val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                val wasOffline = _uiState.value.isDeviceOffline
+                _uiState.update { it.copy(isDeviceOffline = false) }
+                if (wasOffline && !_uiState.value.settings.offlineMapMode) {
+                    viewModelScope.launch { syncLiveRadarsNow(force = false) }
+                }
+            }
+
+            override fun onLost(network: Network) {
+                val stillOnline = OfflineTurkeyMapManager.hasNetworkConnection(app)
+                _uiState.update { it.copy(isDeviceOffline = !stillOnline) }
+            }
+        }
+        networkCallback = cb
+        runCatching {
+            val req = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            cm.registerNetworkCallback(req, cb)
+        }
+    }
 
     fun reportMobileRadar() {
+        reportHazard(RadarType.MOBILE_RADAR)
+    }
+
+    fun reportHazard(type: RadarType) {
         val state = _uiState.value
         val offsetDist = if (state.currentSpeedKmh >= 10f) 250.0 else 0.0
         val radarCoord = if (offsetDist > 0.0) {
@@ -1132,28 +1329,34 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
         }
         val locationLabel = state.currentAddress.road.ifBlank { state.currentAddress.title }
         val newRadar = RadarPoint(
-            id = "user_rad_${userReportCounter++}",
-            title = "Bildirim · $locationLabel",
-            type = RadarType.MOBILE_RADAR,
+            id = "user_rad_${System.currentTimeMillis()}_${userReportCounter++}",
+            title = "${type.shortLabel} · $locationLabel",
+            type = type,
             speedLimitKmh = state.speedLimitKmh,
             lat = radarCoord.lat,
             lon = radarCoord.lon,
             userReported = true,
+            source = "user",
+            penaltyHint = LiveRadarSyncService.defaultPenaltyHint(type),
+            reportedAtMs = System.currentTimeMillis(),
         )
-        radars.add(newRadar)
-        _uiState.update { it.copy(radarVersion = it.radarVersion + 1) }
+        userRadars.add(0, newRadar)
+        LiveRadarSyncService.saveUserRadars(getApplication(), userRadars)
+        rebuildMergedRadars()
         recomputeNearbyRadars(state.currentLat, state.currentLon, state.currentSpeedKmh, state.speedLimitKmh)
-        showToast("Mobil radar konumunuza eklendi.")
+        showToast("${type.label} konumunuza eklendi ve kaydedildi.")
         if (state.settings.voiceAlertsEnabled) {
-            voiceManager.speak("Mobil radar bildirildi ve haritaya eklendi.")
+            voiceManager.speak("${radarEdsSpokenLabel(type)} bildirildi ve haritaya kaydedildi.")
         }
     }
 
     fun removeUserRadar(radarId: String) {
         val state = _uiState.value
-        radars.removeAll { it.id == radarId && it.userReported }
+        userRadars.removeAll { it.id == radarId }
+        LiveRadarSyncService.saveUserRadars(getApplication(), userRadars)
         announcedRadarIds.remove(radarId)
-        _uiState.update { it.copy(radarVersion = it.radarVersion + 1) }
+        announcedRadarUrgentIds.remove(radarId)
+        rebuildMergedRadars()
         recomputeNearbyRadars(state.currentLat, state.currentLon, state.currentSpeedKmh, state.speedLimitKmh)
         showToast("Radar bildirimi kaldırıldı.")
     }
@@ -1747,6 +1950,12 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
     override fun onCleared() {
         super.onCleared()
         offlineMapJob?.cancel()
+        radarSyncJob?.cancel()
+        networkCallback?.let { cb ->
+            val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            runCatching { cm?.unregisterNetworkCallback(cb) }
+        }
+        networkCallback = null
         locationManager.stopUpdates()
         voiceManager.release()
     }

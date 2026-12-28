@@ -632,6 +632,8 @@ private fun CompactPhoneLayout(
                         CockpitTab.RADAR -> RadarAlertsScreen(
                             state = state,
                             onReportRadar = { viewModel.reportMobileRadar() },
+                            onReportHazard = { viewModel.reportHazard(it) },
+                            onSyncLiveRadars = { viewModel.syncLiveRadarsNow(force = true) },
                             onRemoveUserRadar = { viewModel.removeUserRadar(it) },
                             onUpdateSettings = { viewModel.updateSettings(it) },
                         )
@@ -794,6 +796,8 @@ private fun WideHeadUnitLayout(
                             CockpitTab.RADAR -> RadarAlertsScreen(
                                 state = state,
                                 onReportRadar = { viewModel.reportMobileRadar() },
+                                onReportHazard = { viewModel.reportHazard(it) },
+                                onSyncLiveRadars = { viewModel.syncLiveRadarsNow(force = true) },
                                 onRemoveUserRadar = { viewModel.removeUserRadar(it) },
                                 onUpdateSettings = { viewModel.updateSettings(it) },
                             )

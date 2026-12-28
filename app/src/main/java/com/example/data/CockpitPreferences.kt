@@ -52,7 +52,7 @@ class CockpitPreferences(private val context: Context) {
                 voiceAlertsEnabled = prefs[Keys.VOICE_ALERTS] ?: true,
                 soundAlertsEnabled = prefs[Keys.SOUND_ALERTS] ?: true,
                 hapticAlertsEnabled = prefs[Keys.HAPTIC_ALERTS] ?: true,
-                radarAlertDistanceM = prefs[Keys.RADAR_DISTANCE] ?: 600,
+                radarAlertDistanceM = prefs[Keys.RADAR_DISTANCE] ?: 800,
                 speedToleranceKmh = prefs[Keys.SPEED_TOLERANCE] ?: 5,
                 cameraMode = runCatching {
                     CameraMode.valueOf(prefs[Keys.CAMERA_MODE] ?: CameraMode.PERSPECTIVE_3D.name)

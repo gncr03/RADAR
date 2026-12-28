@@ -633,6 +633,14 @@ fun RadarAlertBanner(
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
+                        if (!isUrgent && !state.activeRadarPenaltyHint.isNullOrBlank()) {
+                            Text(
+                                text = state.activeRadarPenaltyHint,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = accent,
+                                maxLines = 1,
+                            )
+                        }
                     }
                     if (!isUrgent && state.nearestRadar != null) {
                         Column(horizontalAlignment = Alignment.End) {
@@ -816,10 +824,12 @@ fun BigRadarEdsOverlay(
             state.activeRadarAlertTitle ?: "EDS / RADAR"
         }
         val subtitleText = if (isOverspeed) {
-            "Lütfen yavaşlayın · Limit $limitToShow ${state.settings.speedUnit.label}"
+            "Ceza riski · Limit $limitToShow ${state.settings.speedUnit.label} · Lütfen yavaşlayın"
         } else {
-            nearest?.radar?.title?.ifBlank { "Hız kontrol noktası yaklaşıyor" }
+            val base = nearest?.radar?.title?.ifBlank { "Hız kontrol noktası yaklaşıyor" }
                 ?: "Hız kontrol noktası yaklaşıyor"
+            val hint = state.activeRadarPenaltyHint?.takeIf { it.isNotBlank() }
+            if (hint != null) "$base · $hint" else base
         }
 
         BoxWithConstraints(
