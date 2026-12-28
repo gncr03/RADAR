@@ -8,7 +8,9 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
@@ -62,6 +64,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -356,6 +359,26 @@ private fun CockpitShellContent(
     onDeleteSharedLocation: (String) -> Unit,
     onClearPhoneSyncFeedback: () -> Unit,
 ) {
+    var isHudControlsVisible by rememberSaveable { mutableStateOf(true) }
+    val isDriving = state.currentSpeedKmh >= 10f
+
+    // Enter sleek full-screen driving mode automatically when moving or starting a route
+    LaunchedEffect(isDriving, state.selectedTab) {
+        if (isDriving && state.selectedTab == CockpitTab.COCKPIT) {
+            isHudControlsVisible = false
+        }
+    }
+    LaunchedEffect(state.isNavigating, state.routeVersion) {
+        if (state.isNavigating && state.selectedTab == CockpitTab.COCKPIT) {
+            isHudControlsVisible = false
+        }
+    }
+    LaunchedEffect(state.selectedTab) {
+        if (state.selectedTab != CockpitTab.COCKPIT) {
+            isHudControlsVisible = true
+        }
+    }
+
     Surface(
         color = MaterialTheme.colorScheme.background,
         contentColor = MaterialTheme.colorScheme.onBackground,
@@ -371,6 +394,8 @@ private fun CockpitShellContent(
                     clockText = clockText,
                     isDarkActive = isDarkActive,
                     isCloudConnected = currentUser != null,
+                    isHudControlsVisible = isHudControlsVisible,
+                    onToggleHudControls = { isHudControlsVisible = !isHudControlsVisible },
                     onOpenPhoneSync = onOpenPhoneSync,
                     onLocationAction = onLocationAction,
                     viewModel = viewModel,
@@ -388,6 +413,8 @@ private fun CockpitShellContent(
                     clockText = clockText,
                     isDarkActive = isDarkActive,
                     isCloudConnected = currentUser != null,
+                    isHudControlsVisible = isHudControlsVisible,
+                    onToggleHudControls = { isHudControlsVisible = !isHudControlsVisible },
                     onOpenPhoneSync = onOpenPhoneSync,
                     onLocationAction = onLocationAction,
                     viewModel = viewModel,
@@ -499,6 +526,8 @@ private fun CompactPhoneLayout(
     clockText: String,
     isDarkActive: Boolean,
     isCloudConnected: Boolean,
+    isHudControlsVisible: Boolean,
+    onToggleHudControls: () -> Unit,
     onOpenPhoneSync: () -> Unit,
     onLocationAction: () -> Unit,
     viewModel: CockpitViewModel,
@@ -510,171 +539,62 @@ private fun CompactPhoneLayout(
     onDeleteSharedLocation: (String) -> Unit,
     onClearPhoneSyncFeedback: () -> Unit,
 ) {
-    Column(modifier = Modifier.fillMaxSize()) {
-        TopTelemetryStrip(
-            state = state,
-            clockText = clockText,
-            isDarkActive = isDarkActive,
-            isCloudConnected = isCloudConnected,
-            onOpenPhoneSync = onOpenPhoneSync,
-            onToggleTheme = { viewModel.toggleThemeMode() },
-            onGpsPillTap = onLocationAction,
-            modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
-        )
+    if (state.selectedTab == CockpitTab.COCKPIT) {
+        // Full-bleed edge-to-edge driving map: chrome smoothly slides in/out on screen tap with zero map resize jitter
+        Box(modifier = Modifier.fillMaxSize()) {
+            CockpitHomeScreen(
+                state = state,
+                isControlsVisible = isHudControlsVisible,
+                onToggleControls = onToggleHudControls,
+                topChromePadding = if (isHudControlsVisible) 56.dp else 0.dp,
+                bottomChromePadding = if (isHudControlsVisible) 78.dp else 0.dp,
+                startChromePadding = 0.dp,
+                onToggleCameraMode = { viewModel.toggleCameraMode() },
+                onReportRadar = { viewModel.reportMobileRadar() },
+                onOpenTurkeyMap = { viewModel.selectTab(CockpitTab.NAVIGATION) },
+                onOpenSearch = { viewModel.openSearchScreen() },
+                onQuickPoiSearch = { query, label ->
+                    viewModel.searchNearbyCategory(query, label, openMapTab = true)
+                },
+                onStopNavigation = { viewModel.stopNavigation() },
+                onRequestLocationAction = onLocationAction,
+                onRecenterVehicle = { viewModel.recenterOnVehicle() },
+                modifier = Modifier.fillMaxSize(),
+            )
 
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            AnimatedContent(
-                targetState = state.selectedTab,
-                transitionSpec = { fadeIn() togetherWith fadeOut() },
-                label = "tab_content",
-            ) { tab ->
-                when (tab) {
-                    CockpitTab.COCKPIT -> CockpitHomeScreen(
-                        state = state,
-                        onToggleCameraMode = { viewModel.toggleCameraMode() },
-                        onReportRadar = { viewModel.reportMobileRadar() },
-                        onOpenTurkeyMap = { viewModel.selectTab(CockpitTab.NAVIGATION) },
-                        onOpenSearch = { viewModel.openSearchScreen() },
-                        onQuickPoiSearch = { query, label ->
-                            viewModel.searchNearbyCategory(query, label, openMapTab = true)
-                        },
-                        onStopNavigation = { viewModel.stopNavigation() },
-                        onRequestLocationAction = onLocationAction,
-                        onRecenterVehicle = { viewModel.recenterOnVehicle() },
-                    )
-                    CockpitTab.NAVIGATION -> NavigationScreen(
-                        state = state,
-                        onSearchQueryChanged = { viewModel.onSearchQueryChanged(it) },
-                        onSearchAndRouteNearest = { viewModel.searchAndRouteNearest(it) },
-                        onQuickPoiSearch = { query, label ->
-                            viewModel.searchNearbyCategory(query, label, openMapTab = false)
-                        },
-                        onSelectGeocodedPlace = { viewModel.routeToGeocodedPlace(it) },
-                        onClearSearchResults = { viewModel.clearSearchResults() },
-                        onSelectDestination = { viewModel.selectDestination(it) },
-                        onStopNavigation = { viewModel.stopNavigation() },
-                        onFocusTurkey = { viewModel.focusTurkeyOverview() },
-                        onRecenterVehicle = { viewModel.recenterOnVehicle() },
-                        onGoToCockpit3D = { viewModel.selectTab(CockpitTab.COCKPIT) },
-                    )
-                    CockpitTab.RADAR -> RadarAlertsScreen(
-                        state = state,
-                        onReportRadar = { viewModel.reportMobileRadar() },
-                        onRemoveUserRadar = { viewModel.removeUserRadar(it) },
-                        onUpdateSettings = { viewModel.updateSettings(it) },
-                    )
-                    CockpitTab.SETTINGS -> SettingsScreen(
-                        state = state,
-                        onRefreshGps = { viewModel.refreshLocationTracking() },
-                        onUpdateSettings = { viewModel.updateSettings(it) },
-                        onCheckUpdates = { viewModel.checkForUpdates(it) },
-                        onStartUpdateDownload = { viewModel.startUpdateDownload() },
-                        onInstallDownloadedApk = { path, tag -> viewModel.installDownloadedApk(path, tag) },
-                        currentUser = currentUser,
-                        sharedLocationsState = sharedLocationsState,
-                        phoneSyncActionState = phoneSyncActionState,
-                        onSendLocationToCar = onSendLocationToCar,
-                        onRouteSharedLocation = onRouteSharedLocation,
-                        onDeleteSharedLocation = onDeleteSharedLocation,
-                        onClearPhoneSyncFeedback = onClearPhoneSyncFeedback,
-                        onDownloadOfflinePack = { viewModel.downloadOfflinePack(it) },
-                        onDownloadCurrentAreaOffline = { viewModel.downloadCurrentAreaOffline() },
-                        onCancelOfflineDownload = { viewModel.cancelOfflineDownload() },
-                        onClearOfflineMaps = { viewModel.clearOfflineMaps() },
-                    )
-                }
-            }
-        }
-
-        CockpitBottomBar(
-            selectedTab = state.selectedTab,
-            onSelectTab = { viewModel.selectTab(it) },
-            onVoiceClick = { viewModel.openVoiceOverlay(autoStartListening = false) },
-        )
-    }
-}
-
-@Composable
-private fun WideHeadUnitLayout(
-    state: CockpitUiState,
-    clockText: String,
-    isDarkActive: Boolean,
-    isCloudConnected: Boolean,
-    onOpenPhoneSync: () -> Unit,
-    onLocationAction: () -> Unit,
-    viewModel: CockpitViewModel,
-    currentUser: FirebaseUser?,
-    sharedLocationsState: SharedLocationsUiState?,
-    phoneSyncActionState: PhoneSyncActionState?,
-    onSendLocationToCar: (String) -> Unit,
-    onRouteSharedLocation: (SharedLocation) -> Unit,
-    onDeleteSharedLocation: (String) -> Unit,
-    onClearPhoneSyncFeedback: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.statusBars)
-            .windowInsetsPadding(WindowInsets.navigationBars),
-    ) {
-        // Left Automotive Navigation Rail
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-            modifier = Modifier
-                .width(86.dp)
-                .fillMaxHeight(),
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.padding(vertical = 12.dp),
+            AnimatedVisibility(
+                visible = isHudControlsVisible,
+                enter = slideInVertically { -it } + fadeIn(),
+                exit = slideOutVertically { -it } + fadeOut(),
+                modifier = Modifier.align(Alignment.TopCenter),
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    CockpitTab.entries.forEach { tab ->
-                        val selected = state.selectedTab == tab
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = if (selected) MaterialTheme.colorScheme.primaryContainer
-                            else MaterialTheme.colorScheme.surfaceContainerLow,
-                            modifier = Modifier
-                                .size(62.dp)
-                                .testTag("rail_tab_${tab.name.lowercase()}")
-                                .clickable { viewModel.selectTab(tab) },
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                            ) {
-                                Icon(
-                                    imageVector = tabIcon(tab),
-                                    contentDescription = tab.label,
-                                    tint = if (selected) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(26.dp),
-                                )
-                                Text(
-                                    text = tab.label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (selected) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-                }
+                TopTelemetryStrip(
+                    state = state,
+                    clockText = clockText,
+                    isDarkActive = isDarkActive,
+                    isCloudConnected = isCloudConnected,
+                    onOpenPhoneSync = onOpenPhoneSync,
+                    onToggleTheme = { viewModel.toggleThemeMode() },
+                    onGpsPillTap = onLocationAction,
+                    modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
+                )
+            }
 
-                VoiceMicOrbButton(
-                    onClick = { viewModel.openVoiceOverlay(autoStartListening = false) },
-                    sizeDp = 62.dp,
+            AnimatedVisibility(
+                visible = isHudControlsVisible,
+                enter = slideInVertically { it } + fadeIn(),
+                exit = slideOutVertically { it } + fadeOut(),
+                modifier = Modifier.align(Alignment.BottomCenter),
+            ) {
+                CockpitBottomBar(
+                    selectedTab = state.selectedTab,
+                    onSelectTab = { viewModel.selectTab(it) },
+                    onVoiceClick = { viewModel.openVoiceOverlay(autoStartListening = false) },
                 )
             }
         }
-
-        Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+    } else {
+        Column(modifier = Modifier.fillMaxSize()) {
             TopTelemetryStrip(
                 state = state,
                 clockText = clockText,
@@ -683,29 +603,17 @@ private fun WideHeadUnitLayout(
                 onOpenPhoneSync = onOpenPhoneSync,
                 onToggleTheme = { viewModel.toggleThemeMode() },
                 onGpsPillTap = onLocationAction,
+                modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
             )
 
-            // Full-screen single active tab on car head units (no cramped split-screen)
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 AnimatedContent(
                     targetState = state.selectedTab,
                     transitionSpec = { fadeIn() togetherWith fadeOut() },
-                    label = "wide_tab_content",
+                    label = "tab_content",
                 ) { tab ->
                     when (tab) {
-                        CockpitTab.COCKPIT -> CockpitHomeScreen(
-                            state = state,
-                            onToggleCameraMode = { viewModel.toggleCameraMode() },
-                            onReportRadar = { viewModel.reportMobileRadar() },
-                            onOpenTurkeyMap = { viewModel.selectTab(CockpitTab.NAVIGATION) },
-                            onOpenSearch = { viewModel.openSearchScreen() },
-                            onQuickPoiSearch = { query, label ->
-                                viewModel.searchNearbyCategory(query, label, openMapTab = true)
-                            },
-                            onStopNavigation = { viewModel.stopNavigation() },
-                            onRequestLocationAction = onLocationAction,
-                            onRecenterVehicle = { viewModel.recenterOnVehicle() },
-                        )
+                        CockpitTab.COCKPIT -> Unit
                         CockpitTab.NAVIGATION -> NavigationScreen(
                             state = state,
                             onSearchQueryChanged = { viewModel.onSearchQueryChanged(it) },
@@ -749,6 +657,244 @@ private fun WideHeadUnitLayout(
                     }
                 }
             }
+
+            CockpitBottomBar(
+                selectedTab = state.selectedTab,
+                onSelectTab = { viewModel.selectTab(it) },
+                onVoiceClick = { viewModel.openVoiceOverlay(autoStartListening = false) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun WideHeadUnitLayout(
+    state: CockpitUiState,
+    clockText: String,
+    isDarkActive: Boolean,
+    isCloudConnected: Boolean,
+    isHudControlsVisible: Boolean,
+    onToggleHudControls: () -> Unit,
+    onOpenPhoneSync: () -> Unit,
+    onLocationAction: () -> Unit,
+    viewModel: CockpitViewModel,
+    currentUser: FirebaseUser?,
+    sharedLocationsState: SharedLocationsUiState?,
+    phoneSyncActionState: PhoneSyncActionState?,
+    onSendLocationToCar: (String) -> Unit,
+    onRouteSharedLocation: (SharedLocation) -> Unit,
+    onDeleteSharedLocation: (String) -> Unit,
+    onClearPhoneSyncFeedback: () -> Unit,
+) {
+    if (state.selectedTab == CockpitTab.COCKPIT) {
+        // Full-bleed edge-to-edge car head unit driving display: rail & top bar slide out cleanly on map tap
+        Box(modifier = Modifier.fillMaxSize()) {
+            CockpitHomeScreen(
+                state = state,
+                isControlsVisible = isHudControlsVisible,
+                onToggleControls = onToggleHudControls,
+                topChromePadding = if (isHudControlsVisible) 56.dp else 0.dp,
+                bottomChromePadding = 0.dp,
+                startChromePadding = if (isHudControlsVisible) 86.dp else 0.dp,
+                onToggleCameraMode = { viewModel.toggleCameraMode() },
+                onReportRadar = { viewModel.reportMobileRadar() },
+                onOpenTurkeyMap = { viewModel.selectTab(CockpitTab.NAVIGATION) },
+                onOpenSearch = { viewModel.openSearchScreen() },
+                onQuickPoiSearch = { query, label ->
+                    viewModel.searchNearbyCategory(query, label, openMapTab = true)
+                },
+                onStopNavigation = { viewModel.stopNavigation() },
+                onRequestLocationAction = onLocationAction,
+                onRecenterVehicle = { viewModel.recenterOnVehicle() },
+                modifier = Modifier.fillMaxSize(),
+            )
+
+            AnimatedVisibility(
+                visible = isHudControlsVisible,
+                enter = slideInHorizontally { -it } + fadeIn(),
+                exit = slideOutHorizontally { -it } + fadeOut(),
+                modifier = Modifier.align(Alignment.CenterStart),
+            ) {
+                AutomotiveNavRail(
+                    selectedTab = state.selectedTab,
+                    onSelectTab = { viewModel.selectTab(it) },
+                    onVoiceClick = { viewModel.openVoiceOverlay(autoStartListening = false) },
+                    applySystemInsets = true,
+                )
+            }
+
+            AnimatedVisibility(
+                visible = isHudControlsVisible,
+                enter = slideInVertically { -it } + fadeIn(),
+                exit = slideOutVertically { -it } + fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(start = 86.dp),
+            ) {
+                TopTelemetryStrip(
+                    state = state,
+                    clockText = clockText,
+                    isDarkActive = isDarkActive,
+                    isCloudConnected = isCloudConnected,
+                    onOpenPhoneSync = onOpenPhoneSync,
+                    onToggleTheme = { viewModel.toggleThemeMode() },
+                    onGpsPillTap = onLocationAction,
+                    modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
+                )
+            }
+        }
+    } else {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .windowInsetsPadding(WindowInsets.navigationBars),
+        ) {
+            AutomotiveNavRail(
+                selectedTab = state.selectedTab,
+                onSelectTab = { viewModel.selectTab(it) },
+                onVoiceClick = { viewModel.openVoiceOverlay(autoStartListening = false) },
+                applySystemInsets = false,
+            )
+
+            Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                TopTelemetryStrip(
+                    state = state,
+                    clockText = clockText,
+                    isDarkActive = isDarkActive,
+                    isCloudConnected = isCloudConnected,
+                    onOpenPhoneSync = onOpenPhoneSync,
+                    onToggleTheme = { viewModel.toggleThemeMode() },
+                    onGpsPillTap = onLocationAction,
+                )
+
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    AnimatedContent(
+                        targetState = state.selectedTab,
+                        transitionSpec = { fadeIn() togetherWith fadeOut() },
+                        label = "wide_tab_content",
+                    ) { tab ->
+                        when (tab) {
+                            CockpitTab.COCKPIT -> Unit
+                            CockpitTab.NAVIGATION -> NavigationScreen(
+                                state = state,
+                                onSearchQueryChanged = { viewModel.onSearchQueryChanged(it) },
+                                onSearchAndRouteNearest = { viewModel.searchAndRouteNearest(it) },
+                                onQuickPoiSearch = { query, label ->
+                                    viewModel.searchNearbyCategory(query, label, openMapTab = false)
+                                },
+                                onSelectGeocodedPlace = { viewModel.routeToGeocodedPlace(it) },
+                                onClearSearchResults = { viewModel.clearSearchResults() },
+                                onSelectDestination = { viewModel.selectDestination(it) },
+                                onStopNavigation = { viewModel.stopNavigation() },
+                                onFocusTurkey = { viewModel.focusTurkeyOverview() },
+                                onRecenterVehicle = { viewModel.recenterOnVehicle() },
+                                onGoToCockpit3D = { viewModel.selectTab(CockpitTab.COCKPIT) },
+                            )
+                            CockpitTab.RADAR -> RadarAlertsScreen(
+                                state = state,
+                                onReportRadar = { viewModel.reportMobileRadar() },
+                                onRemoveUserRadar = { viewModel.removeUserRadar(it) },
+                                onUpdateSettings = { viewModel.updateSettings(it) },
+                            )
+                            CockpitTab.SETTINGS -> SettingsScreen(
+                                state = state,
+                                onRefreshGps = { viewModel.refreshLocationTracking() },
+                                onUpdateSettings = { viewModel.updateSettings(it) },
+                                onCheckUpdates = { viewModel.checkForUpdates(it) },
+                                onStartUpdateDownload = { viewModel.startUpdateDownload() },
+                                onInstallDownloadedApk = { path, tag -> viewModel.installDownloadedApk(path, tag) },
+                                currentUser = currentUser,
+                                sharedLocationsState = sharedLocationsState,
+                                phoneSyncActionState = phoneSyncActionState,
+                                onSendLocationToCar = onSendLocationToCar,
+                                onRouteSharedLocation = onRouteSharedLocation,
+                                onDeleteSharedLocation = onDeleteSharedLocation,
+                                onClearPhoneSyncFeedback = onClearPhoneSyncFeedback,
+                                onDownloadOfflinePack = { viewModel.downloadOfflinePack(it) },
+                                onDownloadCurrentAreaOffline = { viewModel.downloadCurrentAreaOffline() },
+                                onCancelOfflineDownload = { viewModel.cancelOfflineDownload() },
+                                onClearOfflineMaps = { viewModel.clearOfflineMaps() },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AutomotiveNavRail(
+    selectedTab: CockpitTab,
+    onSelectTab: (CockpitTab) -> Unit,
+    onVoiceClick: () -> Unit,
+    applySystemInsets: Boolean,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+        modifier = Modifier
+            .width(86.dp)
+            .fillMaxHeight(),
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxHeight()
+                .then(
+                    if (applySystemInsets) {
+                        Modifier
+                            .windowInsetsPadding(WindowInsets.statusBars)
+                            .windowInsetsPadding(WindowInsets.navigationBars)
+                    } else {
+                        Modifier
+                    }
+                )
+                .padding(vertical = 12.dp),
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CockpitTab.entries.forEach { tab ->
+                    val selected = selectedTab == tab
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = if (selected) MaterialTheme.colorScheme.primaryContainer
+                        else MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier
+                            .size(62.dp)
+                            .testTag("rail_tab_${tab.name.lowercase()}")
+                            .clickable { onSelectTab(tab) },
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(
+                                imageVector = tabIcon(tab),
+                                contentDescription = tab.label,
+                                tint = if (selected) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(26.dp),
+                            )
+                            Text(
+                                text = tab.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
+            VoiceMicOrbButton(
+                onClick = onVoiceClick,
+                sizeDp = 62.dp,
+            )
         }
     }
 }
