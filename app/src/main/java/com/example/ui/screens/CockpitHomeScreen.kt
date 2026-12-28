@@ -81,13 +81,15 @@ import com.example.model.CameraMode
 import com.example.model.CockpitUiState
 import com.example.model.GpsStatus
 import com.example.service.TurkeyGeoService
-import com.example.ui.components.LaneGuidanceStrip
+import com.example.ui.components.CurrentRoadBadge
+import com.example.ui.components.HighwayGantryBanner
 import com.example.ui.components.NextSpeedLimitBadge
 import com.example.ui.components.OverspeedEdgeGlow
 import com.example.ui.components.RadarAlertBanner
-import com.example.ui.components.SpeedLimitSign3D
 import com.example.ui.components.Speedometer3DGauge
+import com.example.ui.components.TripTelemetryPanel
 import com.example.ui.components.TurkeyMapView
+import com.example.ui.components.TurkishSpeedLimitBox
 import com.example.ui.theme.CockpitTheme
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.SpaceGroteskFamily
@@ -228,111 +230,12 @@ fun CockpitHomeScreen(
                         }
                     }
                 } else {
-                    Surface(
-                        shape = RoundedCornerShape(22.dp),
-                        color = palette.glassSurface,
-                        contentColor = MaterialTheme.colorScheme.onSurface,
-                        border = BorderStroke(
-                            width = 1.4.dp,
-                            brush = Brush.linearGradient(
-                                colors = listOf(
-                                    palette.navRibbon.copy(alpha = 0.92f),
-                                    Color(0xFF38BDF8).copy(alpha = 0.42f),
-                                    palette.navRibbon.copy(alpha = 0.72f),
-                                ),
-                            ),
-                        ),
-                        shadowElevation = 16.dp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("home_nav_card")
-                            .clickable(onClick = onOpenTurkeyMap),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(50.dp),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = maneuverIcon(
-                                            type = state.currentManeuverType,
-                                            modifier = state.currentManeuverModifier,
-                                            fallbackRight = state.isRightTurnNext,
-                                            text = state.currentManeuverText,
-                                        ),
-                                        contentDescription = state.currentManeuverText,
-                                        tint = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.size(32.dp),
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Text(
-                                        text = TurkeyGeoService.formatDistance(state.maneuverDistanceM / 1000.0),
-                                        fontFamily = SpaceGroteskFamily,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 20.sp,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                    Text(
-                                        text = state.currentManeuverText,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                Text(
-                                    text = "${state.currentRoadName.ifBlank { dest.nextStreet }} → ${dest.name}",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text(
-                                    text = "${state.etaMinutes} dk",
-                                    fontFamily = SpaceGroteskFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 18.sp,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Text(
-                                    text = String.format(Locale.US, "%.1f km", state.remainingDistanceKm),
-                                    fontFamily = JetBrainsMonoFamily,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            IconButton(
-                                onClick = onStopNavigation,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("home_stop_route_button"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Rotayı sonlandır",
-                                    tint = palette.alertAccent,
-                                )
-                            }
-                        }
-                    }
-
-                    // Lane guidance cleanly tucked under the turn banner (single NextSpeedLimitBadge lives next to the speed limit sign below)
-                    LaneGuidanceStrip(laneHint = state.nextLaneHint)
+                    HighwayGantryBanner(
+                        state = state,
+                        isWide = isWide,
+                        onOpenMap = onOpenTurkeyMap,
+                        onStopNavigation = onStopNavigation,
+                    )
                 }
             } else {
                 // STANDBY MODE: Auto-collapses when driving or tapped away for full wide-screen road view!
@@ -414,13 +317,19 @@ fun CockpitHomeScreen(
             )
         }
 
-        // 4. Right-side floating controls anchored ABOVE bottom pills so they NEVER overlap the top search card
+        // 4. Right-side floating controls anchored cleanly ABOVE bottom telemetry/radar pills
+        val rightControlsBottomPadding = when {
+            state.isNavigating && isWide -> 184.dp
+            state.isNavigating -> 212.dp
+            isWide -> 132.dp
+            else -> 150.dp
+        }
         Column(
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.End,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 14.dp, bottom = if (isWide) 128.dp else 148.dp),
+                .padding(end = 12.dp, bottom = rightControlsBottomPadding),
         ) {
             Surface(
                 shape = CircleShape,
@@ -546,30 +455,23 @@ fun CockpitHomeScreen(
             }
         }
 
-        // 5. Bottom Docked Real GPS 3D Speedometer, ALWAYS-VISIBLE Speed Limit Sign, Next Limit & Radar Pill
-        Row(
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.SpaceBetween,
+        // 5. Bottom Turkish GPS Dock: HIZ SINIRI + Speedometer, Road Name Shield, Checkered Trip Telemetry & Single-Line Radar Pill
+        Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
         ) {
+            // Upper bottom row: left speed/limit + right telemetry/radar (clear center keeps 3D arrow unobstructed!)
             Row(
                 verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                Speedometer3DGauge(
-                    speed = state.displaySpeed,
-                    speedLimit = state.displaySpeedLimit,
-                    unitLabel = state.settings.speedUnit.label,
-                    alertLevel = state.alertLevel,
-                    sizeDp = if (isWide) 136.dp else 148.dp,
-                )
-
-                // Always show Current Speed Limit Sign & Upcoming Next Speed Limit side-by-side
+                // Left cluster: Optional SONRAKİ limit above compact Speedometer + Turkish HIZ SINIRI box
                 Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                     horizontalAlignment = Alignment.Start,
                 ) {
                     state.displayNextSpeedLimit?.let { nextLim ->
@@ -583,132 +485,159 @@ fun CockpitHomeScreen(
                         verticalAlignment = Alignment.Bottom,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        SpeedLimitSign3D(
+                        Speedometer3DGauge(
+                            speed = state.displaySpeed,
+                            speedLimit = state.displaySpeedLimit,
+                            unitLabel = state.settings.speedUnit.label,
+                            alertLevel = state.alertLevel,
+                            sizeDp = if (isWide) 124.dp else 104.dp,
+                        )
+                        TurkishSpeedLimitBox(
                             limit = state.displaySpeedLimit,
                             isOverspeed = state.isOverspeed,
-                            sizeDp = 74.dp,
                         )
-                        if (state.currentRoadName.isNotBlank() && isWide) {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = palette.glassSurface,
-                                contentColor = MaterialTheme.colorScheme.onSurface,
-                                border = BorderStroke(
-                                    width = 1.dp,
-                                    brush = Brush.linearGradient(
-                                        colors = listOf(
-                                            palette.navRibbon.copy(alpha = 0.55f),
-                                            MaterialTheme.colorScheme.outline.copy(alpha = 0.3f),
-                                        ),
-                                    ),
-                                ),
-                                shadowElevation = 10.dp,
+                    }
+                }
+
+                // Right cluster: Non-wrapping Radar badge + Checkered Trip Telemetry (when navigating) or Compass
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    state.nearestRadar?.let { nearest ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = palette.glassSurface,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            border = BorderStroke(
+                                width = 1.2.dp,
+                                color = if (nearest.distanceMeters <= state.settings.radarAlertDistanceM) {
+                                    palette.cautionAccent
+                                } else {
+                                    palette.cautionAccent.copy(alpha = 0.65f)
+                                },
+                            ),
+                            shadowElevation = 10.dp,
+                            modifier = Modifier.testTag("bottom_radar_pill"),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             ) {
                                 Text(
-                                    text = state.currentRoadName,
-                                    style = MaterialTheme.typography.labelLarge,
+                                    text = nearest.radar.type.shortLabel.uppercase(Locale("tr", "TR")),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.cautionAccent,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                                Text(
+                                    text = TurkeyGeoService.formatDistance(nearest.distanceMeters / 1000.0),
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .widthIn(max = 220.dp)
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    softWrap = false,
                                 )
+                            }
+                        }
+                    }
+
+                    if (state.isNavigating && state.activeDestination != null) {
+                        TripTelemetryPanel(
+                            remainingDistanceKm = state.remainingDistanceKm,
+                            etaMinutes = state.etaMinutes,
+                        )
+                    } else if (state.hasLocationFix) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = palette.glassSurface,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = palette.navRibbon.copy(alpha = 0.6f),
+                            ),
+                            shadowElevation = 10.dp,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Explore,
+                                    contentDescription = "Pusula yönü",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = TurkeyGeoService.compassDirection(state.headingDegrees),
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                                state.altitudeMeters?.let { alt ->
+                                    Text(
+                                        text = "· ${alt.toInt()}m",
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
 
-            Column(
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (state.hasLocationFix) {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = palette.glassSurface,
-                        contentColor = MaterialTheme.colorScheme.onSurface,
-                        border = BorderStroke(
-                            width = 1.dp,
-                            brush = Brush.linearGradient(
-                                colors = listOf(
-                                    palette.navRibbon.copy(alpha = 0.6f),
-                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.3f),
-                                ),
-                            ),
-                        ),
-                        shadowElevation = 10.dp,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            // Bottom strip matching the reference GPS: "Geri" button (when navigating) + centered Road Name Shield plaque
+            val showRoadStrip = state.currentRoadName.isNotBlank() || state.isNavigating
+            if (showRoadStrip) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (state.isNavigating) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color(0xF5F1F5F9),
+                            border = BorderStroke(1.5.dp, Color(0xFF475569)),
+                            shadowElevation = 8.dp,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("home_stop_route_button")
+                                .clickable(onClick = onStopNavigation),
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Explore,
-                                contentDescription = "Pusula yönü",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(
-                                text = TurkeyGeoService.compassDirection(state.headingDegrees),
-                                fontFamily = JetBrainsMonoFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            state.altitudeMeters?.let { alt ->
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 18.dp),
+                            ) {
                                 Text(
-                                    text = "· ${alt.toInt()}m",
-                                    fontFamily = JetBrainsMonoFamily,
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    text = "Geri",
+                                    fontFamily = SpaceGroteskFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                    color = Color(0xFF0F172A),
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                         }
                     }
-                }
-
-                state.nearestRadar?.let { nearest ->
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = palette.glassSurface,
-                        contentColor = MaterialTheme.colorScheme.onSurface,
-                        border = BorderStroke(
-                            width = 1.1.dp,
-                            brush = Brush.linearGradient(
-                                colors = if (nearest.distanceMeters <= state.settings.radarAlertDistanceM) {
-                                    listOf(palette.cautionAccent, palette.cautionAccent.copy(alpha = 0.45f))
-                                } else {
-                                    listOf(
-                                        palette.cautionAccent.copy(alpha = 0.55f),
-                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.32f),
-                                    )
-                                },
-                            ),
-                        ),
-                        shadowElevation = 10.dp,
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.weight(1f),
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        ) {
-                            Text(
-                                text = nearest.radar.type.shortLabel.uppercase(),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = palette.cautionAccent,
-                            )
-                            Text(
-                                text = TurkeyGeoService.formatDistance(nearest.distanceMeters / 1000.0),
-                                fontFamily = JetBrainsMonoFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
+                        CurrentRoadBadge(roadName = state.currentRoadName)
                     }
                 }
             }

@@ -61,7 +61,7 @@ import com.example.model.RadarType
 import com.example.ui.theme.CockpitTheme
 import org.osmdroid.config.Configuration
 import org.osmdroid.events.MapEventsReceiver
-import org.osmdroid.tileprovider.tilesource.XYTileSource
+import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.util.BoundingBox
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
@@ -84,41 +84,12 @@ private const val PUCK_BOTTOM_PADDING_DP = 112f
 private const val PUCK_SIZE_DP = 82f
 private const val MAX_DEAD_RECKONING_SEC = 0.55
 
-private val CARTO_DARK_MATTER_SOURCE = XYTileSource(
-    "CartoDarkMatter",
-    0,
-    20,
-    256,
-    ".png",
-    arrayOf(
-        "https://a.basemaps.cartocdn.com/dark_all/",
-        "https://b.basemaps.cartocdn.com/dark_all/",
-        "https://c.basemaps.cartocdn.com/dark_all/",
-        "https://d.basemaps.cartocdn.com/dark_all/",
-    ),
-    "© OpenStreetMap © CARTO",
-)
-
-private val CARTO_VOYAGER_SOURCE = XYTileSource(
-    "CartoVoyager",
-    0,
-    20,
-    256,
-    ".png",
-    arrayOf(
-        "https://a.basemaps.cartocdn.com/rastertiles/voyager/",
-        "https://b.basemaps.cartocdn.com/rastertiles/voyager/",
-        "https://c.basemaps.cartocdn.com/rastertiles/voyager/",
-        "https://d.basemaps.cartocdn.com/rastertiles/voyager/",
-    ),
-    "© OpenStreetMap © CARTO",
-)
-
 /**
- * High-performance real Turkey OpenStreetMap/CARTO view supporting:
- * 1. Sygic-style 3D tilted heading-up navigation (isSygic3DMode = true) with bold high-contrast
+ * High-performance real Turkey OpenStreetMap (keyless MAPNIK) view supporting:
+ * 1. Classic 3D tilted heading-up navigation (isSygic3DMode = true) with bold high-contrast
  *    roads, a 60fps frame-synced camera smoothing loop, shortest-angle heading interpolation,
- *    bounded dead-reckoning, dynamic speed zoom, and exact forward look-ahead alignment.
+ *    bounded dead-reckoning, dynamic speed zoom, orange-yellow GPS route ribbon, and exact
+ *    forward look-ahead alignment.
  * 2. Full interactive north-up Turkey map overview (isSygic3DMode = false).
  */
 @Composable
@@ -170,7 +141,7 @@ fun TurkeyMapView(
             load(context, context.getSharedPreferences("osmdroid_velodrive", Context.MODE_PRIVATE))
         }
         val mv = MapView(context).apply {
-            setTileSource(if (isDark) CARTO_DARK_MATTER_SOURCE else CARTO_VOYAGER_SOURCE)
+            setTileSource(TileSourceFactory.MAPNIK)
             setLayerType(View.LAYER_TYPE_HARDWARE, null)
             setMultiTouchControls(!isSygic3DMode)
             isTilesScaledToDpi = true
@@ -248,30 +219,29 @@ fun TurkeyMapView(
     var lastAppliedRadarVersion by remember { mutableIntStateOf(-1) }
     val cameraState = remember { SmoothCameraState() }
 
-    // Apply Sygic-style high-contrast tile source & bold glowing route ribbon colors
+    // Apply keyless OSM tile source, road-preserving contrast filter & bold GPS orange-yellow route ribbon
     LaunchedEffect(isDark) {
         val mv = mapHolder.mapView
-        val desiredSource = if (isDark) CARTO_DARK_MATTER_SOURCE else CARTO_VOYAGER_SOURCE
-        if (mv.tileProvider.tileSource.name() != desiredSource.name()) {
-            mv.setTileSource(desiredSource)
+        if (mv.tileProvider.tileSource.name() != TileSourceFactory.MAPNIK.name()) {
+            mv.setTileSource(TileSourceFactory.MAPNIK)
         }
         mv.overlayManager.tilesOverlay.setColorFilter(
-            if (isDark) createSygicNightRoadBoostFilter() else null
+            if (isDark) createNightRoadBoostFilter() else createDayGpsCrispFilter()
         )
         mapHolder.bloomLine.outlinePaint.color = if (isDark) {
-            AndroidColor.argb(95, 34, 211, 238)
+            AndroidColor.argb(115, 255, 106, 0)
         } else {
-            AndroidColor.argb(85, 2, 132, 199)
+            AndroidColor.argb(105, 234, 88, 12)
         }
         mapHolder.casingLine.outlinePaint.color = if (isDark) {
-            AndroidColor.argb(245, 7, 26, 52)
+            AndroidColor.argb(250, 194, 52, 8)
         } else {
-            AndroidColor.argb(230, 3, 105, 161)
+            AndroidColor.argb(250, 204, 48, 0)
         }
         mapHolder.mainLine.outlinePaint.color = if (isDark) {
-            AndroidColor.rgb(118, 245, 255)
+            AndroidColor.rgb(255, 224, 51)
         } else {
-            AndroidColor.rgb(14, 165, 233)
+            AndroidColor.rgb(255, 214, 10)
         }
         mapHolder.vehicleMarker.icon = drawables.vehicleDot
         mv.invalidate()
@@ -926,19 +896,36 @@ private fun createVehicleDotDrawable(context: Context, accentColor: Int): Bitmap
 }
 
 /**
- * Sygic-style road-boost filter for CartoDB Dark Matter tiles:
- * Keeps land/blocks calm deep midnight-navy while dramatically lifting streets, boulevards,
- * highways, and labels into bright, unmistakable blue-silver tones with zero glare.
+ * Non-inverting high-contrast night filter for keyless OpenStreetMap (MAPNIK) tiles.
+ * Keeps white streets brighter than land/blocks, preserves golden/orange highways,
+ * deepens water and parks, and keeps street name labels crisp without API keys or blacked-out roads.
  */
-private fun createSygicNightRoadBoostFilter(): ColorMatrixColorFilter {
+private fun createNightRoadBoostFilter(): ColorMatrixColorFilter {
     return ColorMatrixColorFilter(
         ColorMatrix(
             floatArrayOf(
-                1.48f, 0f, 0f, 0f, -12f,
-                0f, 1.62f, 0f, 0f, -8f,
-                0f, 0f, 1.98f, 0f, 6f,
+                1.26f, 0f, 0f, 0f, -192f,
+                0f, 1.26f, 0f, 0f, -190f,
+                0f, 0f, 1.28f, 0f, -176f,
                 0f, 0f, 0f, 1f, 0f,
             )
         )
     )
+}
+
+/**
+ * Slightly enriched GPS-style day filter for crisp roads, parks, and street labels.
+ */
+private fun createDayGpsCrispFilter(): ColorMatrixColorFilter {
+    val sat = ColorMatrix().apply { setSaturation(1.18f) }
+    val contrast = ColorMatrix(
+        floatArrayOf(
+            1.05f, 0f, 0f, 0f, -6f,
+            0f, 1.05f, 0f, 0f, -6f,
+            0f, 0f, 1.06f, 0f, -4f,
+            0f, 0f, 0f, 1f, 0f,
+        )
+    )
+    sat.postConcat(contrast)
+    return ColorMatrixColorFilter(sat)
 }
