@@ -703,53 +703,60 @@ object TurkeyGeoService {
         lon: Double,
         fallbackRoadName: String,
     ): Pair<Int, String> = withContext(Dispatchers.IO) {
-        val online = runCatching {
-            val query = String.format(
-                Locale.US,
-                "[out:json][timeout:4];way(around:45,%.6f,%.6f)[\"highway\"];out tags 4;",
-                lat,
-                lon,
-            )
-            val encoded = URLEncoder.encode(query, "UTF-8")
-            val urlStr = "https://overpass-api.de/api/interpreter?data=$encoded"
-            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                setRequestProperty("User-Agent", USER_AGENT)
-                setRequestProperty("Accept", "application/json")
-                connectTimeout = 4000
-                readTimeout = 4500
-            }
-            try {
-                if (conn.responseCode !in 200..299) return@runCatching null
-                val body = conn.inputStream.bufferedReader().use { it.readText() }
-                val elements = JSONObject(body).optJSONArray("elements") ?: return@runCatching null
-                var bestLimit: Int? = null
-                var bestRoadName = fallbackRoadName
-                var bestPriority = -1
-
-                for (i in 0 until elements.length()) {
-                    val tags = elements.getJSONObject(i).optJSONObject("tags") ?: continue
-                    val highway = tags.optString("highway", "")
-                    val maxspeedStr = tags.optString("maxspeed", "")
-                    val name = tags.optString("name", "").ifBlank { tags.optString("ref", "") }
-                    val parsedMax = maxspeedStr.filter(Char::isDigit).toIntOrNull()?.takeIf { it in 10..150 }
-                    val priority = when {
-                        parsedMax != null -> 100
-                        highway in listOf("motorway", "trunk", "primary", "secondary") -> 50
-                        highway in listOf("tertiary", "unclassified", "residential", "living_street") -> 25
-                        else -> 5
-                    }
-                    if (priority > bestPriority) {
-                        bestPriority = priority
-                        bestLimit = parsedMax ?: inferTurkeySpeedLimitByHighway(highway, name)
-                        if (name.isNotBlank()) bestRoadName = name
-                    }
+        val query = String.format(
+            Locale.US,
+            "[out:json][timeout:4];way(around:45,%.6f,%.6f)[\"highway\"];out tags 4;",
+            lat,
+            lon,
+        )
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val endpoints = listOf(
+            "https://overpass-api.de/api/interpreter?data=$encoded",
+            "https://overpass.kumi.systems/api/interpreter?data=$encoded",
+        )
+        var online: Pair<Int, String>? = null
+        for (urlStr in endpoints) {
+            online = runCatching {
+                val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    setRequestProperty("User-Agent", USER_AGENT)
+                    setRequestProperty("Accept", "application/json")
+                    connectTimeout = 4000
+                    readTimeout = 4500
                 }
-                if (bestLimit != null) bestLimit to bestRoadName else null
-            } finally {
-                conn.disconnect()
-            }
-        }.getOrNull()
+                try {
+                    if (conn.responseCode !in 200..299) return@runCatching null
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    val elements = JSONObject(body).optJSONArray("elements") ?: return@runCatching null
+                    var bestLimit: Int? = null
+                    var bestRoadName = fallbackRoadName
+                    var bestPriority = -1
+
+                    for (i in 0 until elements.length()) {
+                        val tags = elements.getJSONObject(i).optJSONObject("tags") ?: continue
+                        val highway = tags.optString("highway", "")
+                        val maxspeedStr = tags.optString("maxspeed", "")
+                        val name = tags.optString("name", "").ifBlank { tags.optString("ref", "") }
+                        val parsedMax = maxspeedStr.filter(Char::isDigit).toIntOrNull()?.takeIf { it in 10..150 }
+                        val priority = when {
+                            parsedMax != null -> 100
+                            highway in listOf("motorway", "trunk", "primary", "secondary") -> 50
+                            highway in listOf("tertiary", "unclassified", "residential", "living_street") -> 25
+                            else -> 5
+                        }
+                        if (priority > bestPriority) {
+                            bestPriority = priority
+                            bestLimit = parsedMax ?: inferTurkeySpeedLimitByHighway(highway, name)
+                            if (name.isNotBlank()) bestRoadName = name
+                        }
+                    }
+                    if (bestLimit != null) bestLimit to bestRoadName else null
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrNull()
+            if (online != null) break
+        }
 
         online ?: (inferLimitFromRoadName(fallbackRoadName) to fallbackRoadName)
     }
@@ -773,12 +780,21 @@ object TurkeyGeoService {
         maneuverType: String,
     ): Int {
         val combined = normalizeTr("$ref $roadName")
+        val hasMotorwayCode = Regex("\\bo\\s*-?\\s*\\d{1,2}\\b").containsMatchIn(combined)
+        val hasStateHighwayCode = Regex("\\b[de]\\s*-?\\s*\\d{2,3}\\b").containsMatchIn(combined)
+        val isIntercityRoad = combined.contains("yolu") &&
+            (combined.contains("-") || hasStateHighwayCode || combined.contains("karayol"))
         return when {
             maneuverType == "roundabout" || maneuverType == "rotary" -> 30
-            combined.contains("o-") || combined.contains("otoyol") || combined.contains("avrupa") || combined.contains("anadolu otoyol") || avgSpeedKmh >= 92f -> 120
-            combined.contains("e-80") || combined.contains("e-5") || combined.contains("d-") || combined.contains("cevreyol") || combined.contains("karayol") || avgSpeedKmh >= 72f -> 90
-            combined.contains("bulvar") || combined.contains("sahil") || combined.contains("kopru") || avgSpeedKmh >= 50f -> 70
-            combined.contains("sokak") || combined.contains("mahalle") || combined.contains("park") || (avgSpeedKmh in 1f..25f) -> 30
+            hasMotorwayCode || combined.contains("otoyol") || combined.contains("otoban") ||
+                combined.contains("avrupa") || combined.contains("anadolu otoyol") || avgSpeedKmh >= 98f -> 120
+            combined.contains("cevreyol") || combined.contains("cevre yolu") ||
+                hasStateHighwayCode || isIntercityRoad || combined.contains("karayol") ||
+                avgSpeedKmh >= 72f -> 90
+            combined.contains("bulvar") || combined.contains("sahil") || combined.contains("kopru") ||
+                combined.contains("cadde") && avgSpeedKmh >= 50f || avgSpeedKmh >= 52f -> 70
+            combined.contains("sokak") || combined.contains("mahalle") || combined.contains("park") ||
+                (avgSpeedKmh in 1f..25f) -> 30
             else -> 50
         }
     }

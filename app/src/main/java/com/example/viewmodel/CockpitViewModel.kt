@@ -337,8 +337,8 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
             val effectiveKmh = if (reading.speedKmh >= 12f) reading.speedKmh else 42f
             etaMin = ((remKm / effectiveKmh) * 60f).toInt().coerceAtLeast(1)
         } else {
-            // Free-cruising: apply latest cached OSRM road-snap offset immediately so the arrow stays on the street
-            if (lastSnapValidMs > 0L && nowMs - lastSnapValidMs <= 12_000L) {
+            // Free-cruising: apply latest cached OSRM road-snap offset synchronously to live GPS so the arrow stays on the road without jumping back
+            if (lastSnapValidMs > 0L && nowMs - lastSnapValidMs <= 6_000L) {
                 displayLat = reading.latitude + lastSnapDeltaLat
                 displayLon = reading.longitude + lastSnapDeltaLon
                 if (reading.speedKmh >= 6f && !reading.hasBearing) {
@@ -432,17 +432,24 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
         roadSnapJob?.cancel()
         roadSnapJob = viewModelScope.launch {
             val snapped = TurkeyGeoService.snapToNearestRoad(rawLat, rawLon) ?: return@launch
-            if (snapped.distanceMeters > 60f) {
+            if (snapped.distanceMeters > 35f) {
                 // Likely genuinely off-road (large parking lot / ferry) — clear snap offset
                 lastSnapDeltaLat = 0.0
                 lastSnapDeltaLon = 0.0
                 lastSnapValidMs = 0L
                 return@launch
             }
-            val newDeltaLat = snapped.lat - rawLat
-            val newDeltaLon = snapped.lon - rawLon
-            lastSnapDeltaLat = newDeltaLat
-            lastSnapDeltaLon = newDeltaLon
+            // Clamp applied road-snap offset so stale HTTP responses can never pull the arrow significantly
+            val rawDeltaLat = snapped.lat - rawLat
+            val rawDeltaLon = snapped.lon - rawLon
+            val maxOffsetM = 22.0
+            val offsetScale = if (snapped.distanceMeters > maxOffsetM && snapped.distanceMeters > 0.1f) {
+                maxOffsetM / snapped.distanceMeters.toDouble()
+            } else {
+                1.0
+            }
+            lastSnapDeltaLat = rawDeltaLat * offsetScale
+            lastSnapDeltaLon = rawDeltaLon * offsetScale
             lastSnapValidMs = SystemClock.elapsedRealtime()
 
             // Derive smooth road-aligned bearing when moving along the snapped street
@@ -458,15 +465,26 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
             lastSnappedLat = snapped.lat
             lastSnappedLon = snapped.lon
 
+            // NEVER overwrite live currentLat/currentLon from an async HTTP callback (prevents backward jumping / "git gel").
+            // Live GPS readings apply lastSnapDeltaLat/Lon synchronously in handleGpsReading.
             _uiState.update { state ->
                 if (state.isNavigating) {
                     state
                 } else {
                     val updatedRoad = snapped.roadName.takeIf { it.isNotBlank() } ?: state.currentRoadName
+                    val inferredLimit = if (snapped.roadName.isNotBlank()) {
+                        TurkeyGeoService.inferLimitFromRoadName(snapped.roadName)
+                    } else {
+                        state.speedLimitKmh
+                    }
+                    val updatedLimit = if (state.speedLimitKmh <= 50 && inferredLimit > 50) {
+                        inferredLimit
+                    } else {
+                        state.speedLimitKmh
+                    }
                     state.copy(
-                        currentLat = snapped.lat,
-                        currentLon = snapped.lon,
                         currentRoadName = updatedRoad,
+                        speedLimitKmh = updatedLimit,
                     )
                 }
             }

@@ -76,12 +76,14 @@ import kotlin.math.exp
 import kotlin.math.pow
 import kotlin.math.sin
 
-private const val SYGIC_TILT_DEG = 52f
-private const val SYGIC_SCALE_FACTOR = 0.72f
-private const val SYGIC_TRANSLATION_Y_RATIO = 0.08f
+private const val SYGIC_TILT_DEG = 40f
+private const val SYGIC_SCALE_FACTOR = 0.28f
+private const val SYGIC_TRANSLATION_Y_RATIO = 0.04f
 private const val PUCK_BOTTOM_PADDING_DP = 112f
-private const val PUCK_SIZE_DP = 82f
-private const val MAX_DEAD_RECKONING_SEC = 0.55
+private const val PUCK_SIZE_DP = 76f
+private const val MAX_DEAD_RECKONING_SEC = 1.6
+private const val EFFECTIVE_TILE_SCALE = 1.0f
+private const val CAMERA_DISTANCE_FACTOR = 26f
 
 /**
  * High-performance real Turkey OpenStreetMap (keyless MAPNIK) view supporting:
@@ -136,15 +138,17 @@ fun TurkeyMapView(
             setUseDataConnection(!initialOfflineOnly)
             setLayerType(View.LAYER_TYPE_HARDWARE, null)
             setMultiTouchControls(!isSygic3DMode)
-            isTilesScaledToDpi = true
+            // Disable 3x-4x DPI upscaling so road labels & shields stay razor-sharp, compact, and unpixelated
+            isTilesScaledToDpi = false
+            setTilesScaleFactor(EFFECTIVE_TILE_SCALE)
             isFlingEnabled = true
             isHorizontalMapRepetitionEnabled = false
             setBuiltInZoomControls(false)
             minZoomLevel = 5.0
-            maxZoomLevel = 19.5
+            maxZoomLevel = 18.0
             setScrollableAreaLimitDouble(BoundingBox(43.5, 46.5, 34.5, 24.0))
             if (isSygic3DMode) {
-                controller.setZoom(16.9)
+                controller.setZoom(targetZoomForSpeedAndTurn(state.currentSpeedKmh, state.isNavigating, state.maneuverDistanceM))
                 controller.setCenter(GeoPoint(state.currentLat, state.currentLon))
             } else {
                 controller.setZoom(6.4)
@@ -326,7 +330,11 @@ fun TurkeyMapView(
         cameraState.lat = initial.currentLat
         cameraState.lon = initial.currentLon
         cameraState.heading = initial.headingDegrees
-        cameraState.zoom = targetZoomForSpeed(initial.currentSpeedKmh)
+        cameraState.zoom = targetZoomForSpeedAndTurn(
+            initial.currentSpeedKmh,
+            initial.isNavigating,
+            initial.maneuverDistanceM,
+        )
         cameraState.lastTargetLat = initial.currentLat
         cameraState.lastTargetLon = initial.currentLon
         cameraState.lastTargetChangeNs = 0L
@@ -347,7 +355,7 @@ fun TurkeyMapView(
                     ((frameNs - prevFrameNs) / 1_000_000_000.0).coerceIn(0.001, 0.05)
                 }
 
-                // Track when the underlying GPS coordinate actually updated for bounded dead-reckoning
+                // Track when the underlying GPS coordinate actually updated for smooth dead-reckoning
                 if (abs(s.currentLat - cameraState.lastTargetLat) > 1e-7 ||
                     abs(s.currentLon - cameraState.lastTargetLon) > 1e-7
                 ) {
@@ -357,49 +365,69 @@ fun TurkeyMapView(
                 }
 
                 val ageSec = if (cameraState.lastTargetChangeNs == 0L) {
-                    MAX_DEAD_RECKONING_SEC
+                    0.0
                 } else {
                     ((frameNs - cameraState.lastTargetChangeNs) / 1_000_000_000.0)
                         .coerceIn(0.0, MAX_DEAD_RECKONING_SEC)
                 }
 
-                // Bounded forward dead-reckoning between GPS fixes when moving smoothly along road
+                // Smooth saturating forward dead-reckoning — ZERO step cliff or rubber-band snap-back!
                 var targetLat = s.currentLat
                 var targetLon = s.currentLon
                 val speedMs = s.currentSpeedKmh / 3.6
-                if (s.hasLocationFix && s.currentSpeedKmh >= 8f && ageSec > 0.01 && ageSec < MAX_DEAD_RECKONING_SEC) {
-                    val drMeters = (speedMs * ageSec * 0.72).coerceAtMost(14.0)
+                if (s.hasLocationFix && s.currentSpeedKmh >= 8f && ageSec > 0.0) {
+                    val smoothFactor = 1.0 - exp(-ageSec * 1.45)
+                    val drMeters = (speedMs * smoothFactor * 0.72).coerceAtMost(14.0)
                     val hRad = Math.toRadians(s.headingDegrees.toDouble())
-                    val dLat = (drMeters * cos(hRad)) / 111_320.0
                     val cosLat = cos(Math.toRadians(targetLat)).coerceAtLeast(0.2)
-                    val dLon = (drMeters * sin(hRad)) / (111_320.0 * cosLat)
-                    targetLat += dLat
-                    targetLon += dLon
+                    targetLat += (drMeters * cos(hRad)) / 111_320.0
+                    targetLon += (drMeters * sin(hRad)) / (111_320.0 * cosLat)
                 }
 
-                // If user jumped far away (e.g. first GPS fix or recenter), snap immediately
+                // If user jumped far away (first GPS fix or recenter), snap immediately
                 val jumpDeg = abs(targetLat - cameraState.lat) + abs(targetLon - cameraState.lon)
-                if (jumpDeg > 0.015) {
+                if (jumpDeg > 0.012) {
                     cameraState.lat = targetLat
                     cameraState.lon = targetLon
                     cameraState.heading = s.headingDegrees
                     cameraState.forceApply = true
                 } else {
-                    val posAlpha = 1.0 - exp(-dt * 10.5)
-                    cameraState.lat += (targetLat - cameraState.lat) * posAlpha
-                    cameraState.lon += (targetLon - cameraState.lon) * posAlpha
+                    // Reject tiny backward GPS bounce along the driving heading (eliminates "git-gel" jitter!)
+                    var effTargetLat = targetLat
+                    var effTargetLon = targetLon
+                    if (s.hasLocationFix && s.currentSpeedKmh >= 12f) {
+                        val hRad = Math.toRadians(cameraState.heading.toDouble())
+                        val cosLat = cos(Math.toRadians(cameraState.lat)).coerceAtLeast(0.2)
+                        val northM = (effTargetLat - cameraState.lat) * 111_320.0
+                        val eastM = (effTargetLon - cameraState.lon) * (111_320.0 * cosLat)
+                        val fwdM = northM * cos(hRad) + eastM * sin(hRad)
+                        if (fwdM in -18.0..-0.15) {
+                            // Remove only the backward jitter component; keep lateral road-alignment!
+                            effTargetLat -= (fwdM * cos(hRad)) / 111_320.0
+                            effTargetLon -= (fwdM * sin(hRad)) / (111_320.0 * cosLat)
+                        }
+                    }
 
-                    val headingAlpha = (1.0 - exp(-dt * 11.5)).toFloat()
+                    val posAlpha = 1.0 - exp(-dt * 8.5)
+                    cameraState.lat += (effTargetLat - cameraState.lat) * posAlpha
+                    cameraState.lon += (effTargetLon - cameraState.lon) * posAlpha
+
+                    // Smooth heading with gentle damping so noisy GPS bearings never wobble the map
                     val deltaHeading = shortestAngleDelta(cameraState.heading, s.headingDegrees)
+                    val headingAlpha = (1.0 - exp(-dt * 6.5)).toFloat()
                     cameraState.heading = normalizeHeading(cameraState.heading + deltaHeading * headingAlpha)
                 }
 
-                val targetZoom = targetZoomForSpeed(s.currentSpeedKmh)
-                val zoomAlpha = 1.0 - exp(-dt * 3.8)
+                // Yandex Navigator-style dynamic zoom: widens smoothly on highways, zooms closer in cities & turns
+                val targetZoom = targetZoomForSpeedAndTurn(
+                    s.currentSpeedKmh,
+                    s.isNavigating,
+                    s.maneuverDistanceM,
+                )
+                val zoomAlpha = 1.0 - exp(-dt * 2.2)
                 cameraState.zoom += (targetZoom - cameraState.zoom) * zoomAlpha
 
-                // Compute exact forward look-ahead distance so the bottom-anchored Sygic arrow sits
-                // dead-center on the actual road & route ribbon across every screen size & zoom
+                // Purely analytic Web Mercator look-ahead (zero projection feedback jitter)
                 val vp = latestViewportSize
                 val activeTilt = latestTiltDeg
                 val forwardMeters = if (vp.height > 0 && activeTilt > 1f) {
@@ -409,7 +437,6 @@ fun TurkeyMapView(
                         tiltDeg = activeTilt,
                         lat = cameraState.lat,
                         zoom = cameraState.zoom,
-                        mapView = mv,
                     )
                 } else {
                     0.0
@@ -420,10 +447,10 @@ fun TurkeyMapView(
                 val centerLat = cameraState.lat + (forwardMeters * cos(hRad)) / 111_320.0
                 val centerLon = cameraState.lon + (forwardMeters * sin(hRad)) / (111_320.0 * cosLat)
 
-                val posChanged = abs(centerLat - cameraState.lastAppliedLat) > 1e-6 ||
-                    abs(centerLon - cameraState.lastAppliedLon) > 1e-6
-                val headingChanged = abs(shortestAngleDelta(cameraState.lastAppliedHeading, cameraState.heading)) > 0.14f
-                val zoomChanged = abs(cameraState.zoom - cameraState.lastAppliedZoom) > 0.004
+                val posChanged = abs(centerLat - cameraState.lastAppliedLat) > 5e-7 ||
+                    abs(centerLon - cameraState.lastAppliedLon) > 5e-7
+                val headingChanged = abs(shortestAngleDelta(cameraState.lastAppliedHeading, cameraState.heading)) > 0.18f
+                val zoomChanged = abs(cameraState.zoom - cameraState.lastAppliedZoom) > 0.008
 
                 if (cameraState.forceApply || posChanged || headingChanged || zoomChanged) {
                     cameraState.forceApply = false
@@ -435,7 +462,7 @@ fun TurkeyMapView(
                     reusableVehicle.setCoords(cameraState.lat, cameraState.lon)
                     mapHolder.vehicleMarker.position = reusableVehicle
 
-                    if (zoomChanged || mv.zoomLevelDouble < 14.5) {
+                    if (zoomChanged || mv.zoomLevelDouble < 12.5) {
                         mv.controller.setZoom(cameraState.zoom)
                     }
                     mv.mapOrientation = -cameraState.heading
@@ -475,7 +502,11 @@ fun TurkeyMapView(
                 cameraState.lat = state.currentLat
                 cameraState.lon = state.currentLon
                 cameraState.heading = state.headingDegrees
-                cameraState.zoom = targetZoomForSpeed(state.currentSpeedKmh)
+                cameraState.zoom = targetZoomForSpeedAndTurn(
+                    state.currentSpeedKmh,
+                    state.isNavigating,
+                    state.maneuverDistanceM,
+                )
                 cameraState.forceApply = true
             } else {
                 mapHolder.mapView.controller.animateTo(
@@ -522,7 +553,7 @@ fun TurkeyMapView(
                 .fillMaxSize()
                 .graphicsLayer {
                     if (isSygic3DMode || tiltDeg > 0.5f) {
-                        cameraDistance = 16f * density
+                        cameraDistance = CAMERA_DISTANCE_FACTOR * density
                         rotationX = tiltDeg
                         val scale = 1f + (tiltDeg / SYGIC_TILT_DEG) * SYGIC_SCALE_FACTOR
                         scaleX = scale
@@ -752,11 +783,26 @@ private class SmoothCameraState {
     var forceApply: Boolean = true
 }
 
-private fun targetZoomForSpeed(speedKmh: Float): Double = when {
-    speedKmh < 25f -> 17.3
-    speedKmh < 65f -> 16.7
-    speedKmh < 100f -> 15.9
-    else -> 15.2
+private fun targetZoomForSpeedAndTurn(
+    speedKmh: Float,
+    isNavigating: Boolean,
+    maneuverDistanceM: Int,
+): Double {
+    val speedZoom = when {
+        speedKmh < 15f -> 16.5
+        speedKmh < 45f -> 16.0
+        speedKmh < 70f -> 15.4
+        speedKmh < 95f -> 14.8
+        speedKmh < 120f -> 14.2
+        else -> 13.7
+    }
+    // Like Yandex Navigator: smoothly zoom closer when approaching a turn/exit during navigation
+    val turnBoost = if (isNavigating && maneuverDistanceM in 1..320) {
+        ((320 - maneuverDistanceM) / 320.0) * 0.85
+    } else {
+        0.0
+    }
+    return (speedZoom + turnBoost).coerceIn(13.5, 16.8)
 }
 
 private fun shortestAngleDelta(fromDeg: Float, toDeg: Float): Float =
@@ -765,9 +811,9 @@ private fun shortestAngleDelta(fromDeg: Float, toDeg: Float): Float =
 private fun normalizeHeading(deg: Float): Float = ((deg % 360f) + 360f) % 360f
 
 /**
- * Inverts the Compose graphicsLayer perspective transform (rotationX + scale + translationY)
- * to calculate how many meters ahead of the vehicle the MapView center must sit so that the
- * bottom-anchored 3D arrow puck stays directly aligned on the real road and route ribbon.
+ * Analytically inverts the Compose graphicsLayer perspective transform (rotationX + scale + translationY)
+ * using exact Web Mercator ground resolution (no projection feedback loop) so the bottom-anchored 3D
+ * arrow stays locked onto the real road centerline at every zoom and screen density.
  */
 private fun computeLookAheadMeters(
     viewportHeightPx: Float,
@@ -775,7 +821,6 @@ private fun computeLookAheadMeters(
     tiltDeg: Float,
     lat: Double,
     zoom: Double,
-    mapView: MapView,
 ): Double {
     val tiltRatio = (tiltDeg / SYGIC_TILT_DEG).coerceIn(0f, 1f)
     val scale = 1f + tiltRatio * SYGIC_SCALE_FACTOR
@@ -790,19 +835,15 @@ private fun computeLookAheadMeters(
     val cosT = cos(theta)
     val sinT = sin(theta)
     // Android RenderNode scales graphicsLayer.cameraDistance by 72 dpi
-    val camDistPx = (16f * density * 72f).toDouble()
+    val camDistPx = (CAMERA_DISTANCE_FACTOR * density * 72f).toDouble()
     val denom = cosT * camDistPx + yRelPx * sinT
     if (denom <= 1.0) return 0.0
     val y1Px = (yRelPx * camDistPx) / denom
     val yLocalMapPx = (y1Px / scale).coerceIn(0.0, viewportHeightPx * 0.65)
 
-    val projPxPer100m = runCatching { mapView.projection?.metersToPixels(100f) ?: 0f }.getOrDefault(0f)
-    val metersPerPx = if (projPxPer100m > 1f) {
-        100.0 / projPxPer100m.toDouble()
-    } else {
-        (156_543.03392 * cos(Math.toRadians(lat))) / 2.0.pow(zoom)
-    }
-    return (yLocalMapPx * metersPerPx).coerceIn(0.0, 420.0)
+    // Exact Web Mercator meters per unscaled screen pixel (with isTilesScaledToDpi = false)
+    val metersPerPx = (156_543.03392 * cos(Math.toRadians(lat))) / (2.0.pow(zoom) * EFFECTIVE_TILE_SCALE)
+    return (yLocalMapPx * metersPerPx).coerceIn(0.0, 900.0)
 }
 
 private class MapHolder(

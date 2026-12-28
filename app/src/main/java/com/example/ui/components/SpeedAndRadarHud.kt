@@ -703,8 +703,8 @@ fun OverspeedEdgeGlow(
     val palette = CockpitTheme.palette
     val infinite = rememberInfiniteTransition(label = "edge_glow")
     val glowAlpha by infinite.animateFloat(
-        initialValue = 0.14f,
-        targetValue = 0.52f,
+        initialValue = 0.08f,
+        targetValue = 0.34f,
         animationSpec = infiniteRepeatable(
             animation = tween(480, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse,
