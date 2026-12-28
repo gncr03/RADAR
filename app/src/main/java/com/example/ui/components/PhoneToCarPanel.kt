@@ -94,6 +94,7 @@ fun PhoneToCarDialog(
     onDeleteLocation: (String) -> Unit,
     onClearFeedback: () -> Unit,
     onDismiss: () -> Unit,
+    activityContext: android.content.Context? = null,
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -162,6 +163,7 @@ fun PhoneToCarDialog(
                     },
                     onDeleteLocation = onDeleteLocation,
                     onClearFeedback = onClearFeedback,
+                    activityContext = activityContext,
                 )
             }
         }
@@ -233,8 +235,10 @@ private fun PhoneToCarContent(
     onRouteLocally: (SharedLocation) -> Unit,
     onDeleteLocation: (String) -> Unit,
     onClearFeedback: () -> Unit,
+    activityContext: android.content.Context? = null,
 ) {
     val context = LocalContext.current
+    val hostContext = activityContext ?: context
     val scope = rememberCoroutineScope()
     val palette = CockpitTheme.palette
 
@@ -254,7 +258,7 @@ private fun PhoneToCarContent(
                 authBusy = true
                 authError = null
                 scope.launch {
-                    val result = signInWithGoogleInteractive(context)
+                    val result = signInWithGoogleInteractive(hostContext)
                     authBusy = false
                     result.onFailure { authError = it.localizedMessage ?: "Giriş yapılamadı." }
                 }

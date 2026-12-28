@@ -485,6 +485,7 @@ private fun CockpitShellContent(
                 onDeleteLocation = onDeleteSharedLocation,
                 onClearFeedback = onClearPhoneSyncFeedback,
                 onDismiss = onDismissPhoneSync,
+                activityContext = LocalContext.current,
             )
         }
     }
