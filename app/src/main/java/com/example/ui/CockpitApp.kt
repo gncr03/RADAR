@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.GpsFixed
@@ -576,6 +577,10 @@ private fun CompactPhoneLayout(
                         onRouteSharedLocation = onRouteSharedLocation,
                         onDeleteSharedLocation = onDeleteSharedLocation,
                         onClearPhoneSyncFeedback = onClearPhoneSyncFeedback,
+                        onDownloadOfflinePack = { viewModel.downloadOfflinePack(it) },
+                        onDownloadCurrentAreaOffline = { viewModel.downloadCurrentAreaOffline() },
+                        onCancelOfflineDownload = { viewModel.cancelOfflineDownload() },
+                        onClearOfflineMaps = { viewModel.clearOfflineMaps() },
                     )
                 }
             }
@@ -736,6 +741,10 @@ private fun WideHeadUnitLayout(
                             onRouteSharedLocation = onRouteSharedLocation,
                             onDeleteSharedLocation = onDeleteSharedLocation,
                             onClearPhoneSyncFeedback = onClearPhoneSyncFeedback,
+                            onDownloadOfflinePack = { viewModel.downloadOfflinePack(it) },
+                            onDownloadCurrentAreaOffline = { viewModel.downloadCurrentAreaOffline() },
+                            onCancelOfflineDownload = { viewModel.cancelOfflineDownload() },
+                            onClearOfflineMaps = { viewModel.clearOfflineMaps() },
                         )
                     }
                 }
@@ -825,6 +834,37 @@ private fun TopTelemetryStrip(
                             color = pillAccent,
                             maxLines = 1,
                         )
+                    }
+                }
+                if (state.settings.offlineMapMode || state.isDeviceOffline) {
+                    Surface(
+                        shape = CircleShape,
+                        color = palette.safeContainer,
+                        border = BorderStroke(1.dp, palette.safeAccent.copy(alpha = 0.85f)),
+                        modifier = Modifier
+                            .height(30.dp)
+                            .testTag("offline_status_pill"),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier.padding(horizontal = 7.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CloudOff,
+                                contentDescription = "Çevrimdışı harita modu",
+                                tint = palette.safeAccent,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = "ÇEVRİMDIŞI",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.safeAccent,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
                     }
                 }
             }

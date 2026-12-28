@@ -33,6 +33,7 @@ class CockpitPreferences(private val context: Context) {
         val AUTO_DOWNLOAD_UPDATES = booleanPreferencesKey("auto_download_updates")
         val RECEIVE_SHARED_LOCATIONS = booleanPreferencesKey("receive_shared_locations")
         val AUTO_ROUTE_SHARED_LOCATIONS = booleanPreferencesKey("auto_route_shared_locations")
+        val OFFLINE_MAP_MODE = booleanPreferencesKey("offline_map_mode")
     }
 
     val settingsFlow: Flow<CockpitSettings> = context.cockpitDataStore.data
@@ -61,6 +62,7 @@ class CockpitPreferences(private val context: Context) {
                 autoDownloadUpdates = prefs[Keys.AUTO_DOWNLOAD_UPDATES] ?: true,
                 receiveSharedLocations = prefs[Keys.RECEIVE_SHARED_LOCATIONS] ?: true,
                 autoRouteSharedLocations = prefs[Keys.AUTO_ROUTE_SHARED_LOCATIONS] ?: true,
+                offlineMapMode = prefs[Keys.OFFLINE_MAP_MODE] ?: false,
             )
         }
 
@@ -79,6 +81,7 @@ class CockpitPreferences(private val context: Context) {
             prefs[Keys.AUTO_DOWNLOAD_UPDATES] = settings.autoDownloadUpdates
             prefs[Keys.RECEIVE_SHARED_LOCATIONS] = settings.receiveSharedLocations
             prefs[Keys.AUTO_ROUTE_SHARED_LOCATIONS] = settings.autoRouteSharedLocations
+            prefs[Keys.OFFLINE_MAP_MODE] = settings.offlineMapMode
         }
     }
 }

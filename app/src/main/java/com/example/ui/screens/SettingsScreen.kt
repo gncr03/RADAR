@@ -54,12 +54,14 @@ import com.example.model.CameraMode
 import com.example.model.CockpitSettings
 import com.example.model.CockpitUiState
 import com.example.model.GpsStatus
+import com.example.model.OfflineMapPack
 import com.example.model.SpeedUnit
 import com.example.model.ThemeMode
 import com.example.model.UpdateUiState
 import com.example.model.SharedLocation
 import com.example.service.AppUpdateChecker
 import com.example.service.SpeedLocationManager
+import com.example.ui.components.OfflineMapsSettingsCard
 import com.example.ui.components.PhoneToCarSettingsCard
 import com.example.ui.theme.CockpitTheme
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -82,6 +84,10 @@ fun SettingsScreen(
     onRouteSharedLocation: (SharedLocation) -> Unit,
     onDeleteSharedLocation: (String) -> Unit,
     onClearPhoneSyncFeedback: () -> Unit,
+    onDownloadOfflinePack: (OfflineMapPack) -> Unit,
+    onDownloadCurrentAreaOffline: () -> Unit,
+    onCancelOfflineDownload: () -> Unit,
+    onClearOfflineMaps: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -131,6 +137,18 @@ fun SettingsScreen(
                 text = "Kokpit Ayarları",
                 style = MaterialTheme.typography.headlineMedium,
                 color = MaterialTheme.colorScheme.onBackground,
+            )
+        }
+
+        // Offline Turkey Maps Card (download & use without internet in the car)
+        item {
+            OfflineMapsSettingsCard(
+                state = state,
+                onUpdateSettings = onUpdateSettings,
+                onDownloadPack = onDownloadOfflinePack,
+                onDownloadCurrentArea = onDownloadCurrentAreaOffline,
+                onCancelDownload = onCancelOfflineDownload,
+                onClearOfflineMaps = onClearOfflineMaps,
             )
         }
 

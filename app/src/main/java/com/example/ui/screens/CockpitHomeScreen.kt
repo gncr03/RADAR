@@ -86,10 +86,10 @@ import com.example.ui.components.HighwayGantryBanner
 import com.example.ui.components.NextSpeedLimitBadge
 import com.example.ui.components.OverspeedEdgeGlow
 import com.example.ui.components.RadarAlertBanner
+import com.example.ui.components.SpeedLimitSign3D
 import com.example.ui.components.Speedometer3DGauge
 import com.example.ui.components.TripTelemetryPanel
 import com.example.ui.components.TurkeyMapView
-import com.example.ui.components.TurkishSpeedLimitBox
 import com.example.ui.theme.CockpitTheme
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.SpaceGroteskFamily
@@ -492,9 +492,10 @@ fun CockpitHomeScreen(
                             alertLevel = state.alertLevel,
                             sizeDp = if (isWide) 124.dp else 104.dp,
                         )
-                        TurkishSpeedLimitBox(
+                        SpeedLimitSign3D(
                             limit = state.displaySpeedLimit,
                             isOverspeed = state.isOverspeed,
+                            sizeDp = if (isWide) 98.dp else 90.dp,
                         )
                     }
                 }

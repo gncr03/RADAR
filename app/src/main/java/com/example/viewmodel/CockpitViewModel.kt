@@ -16,6 +16,8 @@ import com.example.model.GeocodedPlace
 import com.example.model.GpsStatus
 import com.example.model.LatLon
 import com.example.model.NavigationDestination
+import com.example.model.OfflineMapDownloadState
+import com.example.model.OfflineMapPack
 import com.example.model.RadarPoint
 import com.example.model.RadarType
 import com.example.model.RouteAlternative
@@ -28,6 +30,7 @@ import com.example.model.VoiceUiState
 import com.example.service.AppUpdateChecker
 import com.example.service.GpsReading
 import com.example.service.LocationLinkParser
+import com.example.service.OfflineTurkeyMapManager
 import com.example.service.ReleaseInfo
 import com.example.service.SpeedLocationManager
 import com.example.service.TurkeyGeoService
@@ -127,6 +130,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
     private var roadSnapJob: Job? = null
     private var routeJob: Job? = null
     private var updateDownloadJob: Job? = null
+    private var offlineMapJob: Job? = null
     private var latestReleaseInfo: ReleaseInfo? = null
 
     init {
@@ -148,6 +152,10 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
 
         // Start real GPS tracking immediately if permission is already granted
         refreshLocationTracking()
+
+        // Configure persistent offline map storage & load initial storage/connectivity status
+        OfflineTurkeyMapManager.configurePersistentStorage(application)
+        refreshOfflineMapStatus()
 
         // Initialize radar distances around default/initial coordinate
         recomputeNearbyRadars(
@@ -354,6 +362,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun maybeSnapToNearestRoad(rawLat: Double, rawLon: Double, speedKmh: Float, nowMs: Long) {
+        if (_uiState.value.settings.offlineMapMode || _uiState.value.isDeviceOffline) return
         val movedM = if (lastSnapQueryLat.isNaN() || lastSnapQueryLon.isNaN()) {
             Double.MAX_VALUE
         } else {
@@ -414,6 +423,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun maybeReverseGeocode(lat: Double, lon: Double, nowMs: Long) {
+        if (_uiState.value.settings.offlineMapMode || _uiState.value.isDeviceOffline) return
         val movedKm = if (lastReverseGeoLat.isNaN() || lastReverseGeoLon.isNaN()) {
             Double.MAX_VALUE
         } else {
@@ -594,13 +604,17 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
-        if (isOverspeed && nowMs - lastOverspeedVoiceMs > 8000L) {
-            lastOverspeedVoiceMs = nowMs
-            triggerAlertFeedback(
-                isUrgent = true,
-                spoken = "Hız sınırını aştınız! Limit $speedLimitKmh kilometre, lütfen yavaşlayın.",
-                settings = state.settings,
-            )
+        if (isOverspeed) {
+            if (nowMs - lastOverspeedVoiceMs > 6000L) {
+                lastOverspeedVoiceMs = nowMs
+                triggerAlertFeedback(
+                    isUrgent = true,
+                    spoken = "Dikkat! Hız sınırını aştınız. Limit $speedLimitKmh kilometre, lütfen yavaşlayın.",
+                    settings = state.settings,
+                )
+            }
+        } else {
+            lastOverspeedVoiceMs = 0L
         }
 
         _uiState.update {
@@ -1159,6 +1173,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
     // --- GitHub Release Auto-Update Downloader & Overwrite Installer ---
 
     fun onAppResumed() {
+        refreshOfflineMapStatus()
         val currentState = _uiState.value
         val us = currentState.updateState
         if (us is UpdateUiState.NeedsInstallPermission &&
@@ -1666,8 +1681,72 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(lastToastMessage = message) }
     }
 
+    fun refreshOfflineMapStatus() {
+        val app = getApplication<Application>()
+        val isOffline = !OfflineTurkeyMapManager.hasNetworkConnection(app)
+        _uiState.update { it.copy(isDeviceOffline = isOffline) }
+        viewModelScope.launch {
+            val info = OfflineTurkeyMapManager.getStorageInfo(app)
+            _uiState.update { it.copy(offlineMapStorage = info) }
+        }
+    }
+
+    fun downloadOfflinePack(pack: OfflineMapPack) {
+        if (offlineMapJob?.isActive == true) {
+            showToast("Devam eden bir harita indirmesi var.")
+            return
+        }
+        val app = getApplication<Application>()
+        offlineMapJob = viewModelScope.launch {
+            val result = OfflineTurkeyMapManager.downloadPack(
+                context = app,
+                pack = pack,
+                onProgress = { progressState ->
+                    _uiState.update { it.copy(offlineMapDownloadState = progressState) }
+                },
+            )
+            refreshOfflineMapStatus()
+            when (result) {
+                is OfflineMapDownloadState.Completed -> {
+                    showToast("${pack.title} indirildi. İnternetsiz kullanıma hazır!")
+                }
+                is OfflineMapDownloadState.Error -> {
+                    showToast(result.message)
+                }
+                else -> {}
+            }
+        }
+    }
+
+    fun downloadCurrentAreaOffline() {
+        val st = _uiState.value
+        val pack = OfflineTurkeyMapManager.buildCurrentAreaPack(st.currentLat, st.currentLon)
+        downloadOfflinePack(pack)
+    }
+
+    fun cancelOfflineDownload() {
+        offlineMapJob?.cancel()
+        offlineMapJob = null
+        _uiState.update { it.copy(offlineMapDownloadState = OfflineMapDownloadState.Idle) }
+        refreshOfflineMapStatus()
+        showToast("İndirme durduruldu. Kaydedilen kareler korundu.")
+    }
+
+    fun clearOfflineMaps() {
+        offlineMapJob?.cancel()
+        offlineMapJob = null
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            OfflineTurkeyMapManager.clearOfflineCache(app)
+            _uiState.update { it.copy(offlineMapDownloadState = OfflineMapDownloadState.Idle) }
+            refreshOfflineMapStatus()
+            showToast("Çevrimdışı harita önbelleği temizlendi.")
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
+        offlineMapJob?.cancel()
         locationManager.stopUpdates()
         voiceManager.release()
     }

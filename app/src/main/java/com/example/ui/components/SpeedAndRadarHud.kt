@@ -305,30 +305,45 @@ fun Speedometer3DGauge(
 }
 
 /**
- * 3D elevated European/Turkish circular speed limit sign with overspeed pulse.
+ * Large 3D elevated Turkish circular RED speed limit sign.
+ * Flashes unmistakably (red-ring & crimson background strobe + bold pulse) when overspeeding.
  */
 @Composable
 fun SpeedLimitSign3D(
     limit: Int,
     isOverspeed: Boolean,
     modifier: Modifier = Modifier,
-    sizeDp: Dp = 74.dp,
+    sizeDp: Dp = 90.dp,
 ) {
     val palette = CockpitTheme.palette
-    val infinite = rememberInfiniteTransition(label = "limit_sign_pulse")
-    val signScale by infinite.animateFloat(
-        initialValue = 1f,
-        targetValue = if (isOverspeed) 1.12f else 1f,
+    val infinite = rememberInfiniteTransition(label = "limit_sign_flash")
+    val flashPhase by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = if (isOverspeed) 1f else 0f,
         animationSpec = infiniteRepeatable(
-            animation = tween(360, easing = FastOutSlowInEasing),
+            animation = tween(290, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse,
         ),
-        label = "sign_scale",
+        label = "sign_flash_phase",
     )
+    val isFlashHot = isOverspeed && flashPhase >= 0.5f
+    val signScale = if (isOverspeed) 1f + flashPhase * 0.14f else 1f
+
+    val innerBg = if (isFlashHot) {
+        Brush.verticalGradient(colors = listOf(Color(0xFFDC2626), Color(0xFFB91C1C)))
+    } else {
+        Brush.verticalGradient(colors = listOf(Color.White, Color(0xFFEAEFF7)))
+    }
+    val outerRing = if (isFlashHot) {
+        Brush.verticalGradient(colors = listOf(Color(0xFFFFF1F2), Color(0xFFFF4D5A), Color(0xFFDC2626)))
+    } else {
+        Brush.verticalGradient(colors = listOf(Color(0xFFFF3B49), Color(0xFFDC2626), Color(0xFF991B1B)))
+    }
+    val numberColor = if (isFlashHot) Color.White else Color(0xFF0A0F18)
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = modifier,
+        modifier = modifier.testTag("speed_limit_circle_sign"),
     ) {
         Box(
             contentAlignment = Alignment.Center,
@@ -336,35 +351,27 @@ fun SpeedLimitSign3D(
                 .size(sizeDp)
                 .scale(signScale)
                 .shadow(
-                    elevation = if (isOverspeed) 22.dp else 12.dp,
+                    elevation = if (isOverspeed) 26.dp else 14.dp,
                     shape = CircleShape,
                     ambientColor = palette.alertAccent,
                     spotColor = palette.alertAccent,
                 )
                 .border(
-                    width = if (isOverspeed) 2.5.dp else 1.5.dp,
+                    width = if (isOverspeed) 3.dp else 1.8.dp,
                     brush = Brush.verticalGradient(
                         colors = listOf(
-                            Color.White.copy(alpha = if (isOverspeed) 0.9f else 0.72f),
-                            if (isOverspeed) palette.alertAccent else Color(0xFF94A3B8),
+                            Color.White.copy(alpha = if (isFlashHot) 1f else 0.78f),
+                            if (isOverspeed) Color(0xFFFF1E2D) else Color(0xFF94A3B8),
                         ),
                     ),
                     shape = CircleShape,
                 )
                 .padding(1.5.dp)
                 .clip(CircleShape)
-                .background(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(Color(0xFFFF4D5A), palette.alertAccent, Color(0xFFB91C1C)),
-                    ),
-                )
-                .padding((sizeDp.value * 0.105f).dp)
+                .background(brush = outerRing)
+                .padding((sizeDp.value * 0.12f).dp)
                 .clip(CircleShape)
-                .background(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(Color.White, Color(0xFFE4ECF6)),
-                    ),
-                ),
+                .background(brush = innerBg),
         ) {
             Box(
                 modifier = Modifier
@@ -375,23 +382,36 @@ fun SpeedLimitSign3D(
                     .clip(CircleShape)
                     .background(
                         brush = Brush.verticalGradient(
-                            colors = listOf(Color.White.copy(alpha = 0.75f), Color.Transparent),
+                            colors = listOf(
+                                Color.White.copy(alpha = if (isFlashHot) 0.40f else 0.75f),
+                                Color.Transparent,
+                            ),
                         ),
                     ),
             )
             Text(
                 text = limit.toString(),
                 fontFamily = SpaceGroteskFamily,
-                fontWeight = FontWeight.Bold,
-                fontSize = (sizeDp.value * 0.36f).sp,
-                color = Color(0xFF0A0F18),
+                fontWeight = FontWeight.Black,
+                fontSize = (sizeDp.value * 0.37f).sp,
+                color = numberColor,
+                maxLines = 1,
+                softWrap = false,
             )
         }
         Spacer(modifier = Modifier.height(3.dp))
         Text(
-            text = "ŞİMDİ",
-            style = MaterialTheme.typography.labelSmall,
-            color = if (isOverspeed) palette.alertAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+            text = if (isOverspeed) "HIZ AŞIMI!" else "HIZ SINIRI",
+            fontFamily = SpaceGroteskFamily,
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = if (isOverspeed) 11.sp else 10.sp,
+            color = when {
+                isFlashHot -> Color.White
+                isOverspeed -> palette.alertAccent
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            maxLines = 1,
+            softWrap = false,
         )
     }
 }

@@ -157,6 +157,53 @@ sealed interface UpdateUiState {
     data class Error(val message: String) : UpdateUiState
 }
 
+data class OfflineMapPack(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val north: Double,
+    val south: Double,
+    val east: Double,
+    val west: Double,
+    val minZoom: Int,
+    val maxZoom: Int,
+    val isRecommended: Boolean = false,
+)
+
+data class OfflineMapStorageInfo(
+    val sizeBytes: Long = 0L,
+    val tileCount: Long = 0L,
+    val isTurkeyOverviewReady: Boolean = false,
+)
+
+sealed interface OfflineMapDownloadState {
+    data object Idle : OfflineMapDownloadState
+    data class Downloading(
+        val packId: String,
+        val packTitle: String,
+        val completedTiles: Int,
+        val totalTiles: Int,
+        val skippedTiles: Int,
+        val downloadedBytes: Long,
+    ) : OfflineMapDownloadState {
+        val progressPercent: Int
+            get() = if (totalTiles <= 0) 0 else ((completedTiles * 100) / totalTiles).coerceIn(0, 100)
+    }
+    data class Completed(
+        val packId: String,
+        val packTitle: String,
+        val totalTiles: Int,
+        val downloadedTiles: Int,
+        val skippedTiles: Int,
+        val failedTiles: Int,
+        val downloadedBytes: Long,
+    ) : OfflineMapDownloadState
+    data class Error(
+        val packId: String,
+        val message: String,
+    ) : OfflineMapDownloadState
+}
+
 data class CockpitSettings(
     val themeMode: ThemeMode = ThemeMode.DARK,
     val speedUnit: SpeedUnit = SpeedUnit.KMH,
@@ -171,6 +218,7 @@ data class CockpitSettings(
     val autoDownloadUpdates: Boolean = true,
     val receiveSharedLocations: Boolean = true,
     val autoRouteSharedLocations: Boolean = true,
+    val offlineMapMode: Boolean = false,
 )
 
 data class UpcomingRadarUi(
@@ -235,6 +283,9 @@ data class CockpitUiState(
     val voiceRmsDb: Float = 0f,
     val lastToastMessage: String? = null,
     val updateState: UpdateUiState = UpdateUiState.Idle,
+    val offlineMapDownloadState: OfflineMapDownloadState = OfflineMapDownloadState.Idle,
+    val offlineMapStorage: OfflineMapStorageInfo = OfflineMapStorageInfo(),
+    val isDeviceOffline: Boolean = false,
     val settings: CockpitSettings = CockpitSettings(),
 ) {
     val displaySpeed: Int

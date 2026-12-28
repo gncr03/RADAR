@@ -95,13 +95,24 @@ fun HighwayGantryBanner(
 ) {
     val dest = state.activeDestination ?: return
     val nextUpcomingStep = remember(state.routeSteps, state.roadProgressMeters) {
-        findUpcomingStepAfterCurrent(state.routeSteps, state.roadProgressMeters)
+        findUpcomingStepAfterNextTurn(state.routeSteps, state.roadProgressMeters)
     }
     val distanceText = TurkeyGeoService.formatDistance(state.maneuverDistanceM / 1000.0)
-    val primarySignTitle = state.currentRoadName
+    val rawPrimaryTitle = state.currentRoadName
         .ifBlank { dest.nextStreet }
         .ifBlank { dest.name }
-    val secondarySignTitle = dest.name.takeIf { !it.equals(primarySignTitle, ignoreCase = true) }
+    val primarySignTitle = remember(rawPrimaryTitle) { cleanTurkishRoadLabel(rawPrimaryTitle) }
+    val maneuverLabelTr = remember(
+        state.currentManeuverType,
+        state.currentManeuverModifier,
+        state.currentManeuverText,
+    ) {
+        turkishManeuverBadgeLabel(
+            type = state.currentManeuverType,
+            modifier = state.currentManeuverModifier,
+            fallbackText = state.currentManeuverText,
+        )
+    }
 
     val mainIcon = gantryManeuverIcon(
         type = state.currentManeuverType,
@@ -110,13 +121,20 @@ fun HighwayGantryBanner(
         text = state.currentManeuverText,
     )
 
-    val showExitPanel = nextUpcomingStep != null
-    val exitIsRamp = nextUpcomingStep?.let { step ->
+    val activeLane = resolveActiveLane(
+        type = state.currentManeuverType,
+        modifier = state.currentManeuverModifier,
+        fallbackLaneHint = state.nextLaneHint,
+    )
+
+    val isExitRamp = nextUpcomingStep?.let { step ->
         step.maneuverType.contains("ramp", ignoreCase = true) ||
             step.maneuverType.contains("fork", ignoreCase = true) ||
             step.maneuverText.contains("çıkış", ignoreCase = true) ||
             step.maneuverText.contains("ayrıl", ignoreCase = true)
     } ?: false
+    val isArriveNext = nextUpcomingStep?.maneuverType == "arrive"
+    val showExitPanel = nextUpcomingStep != null || dest.name.isNotBlank()
 
     Row(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -204,55 +222,84 @@ fun HighwayGantryBanner(
                         )
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Color.White.copy(alpha = 0.20f))
+                                .padding(horizontal = 6.dp, vertical = 1.dp),
+                        ) {
+                            Text(
+                                text = maneuverLabelTr,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = if (isWide) 10.sp else 9.sp,
+                                lineHeight = if (isWide) 12.sp else 11.sp,
+                                color = Color.White,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
                         Text(
                             text = primarySignTitle,
                             fontFamily = SpaceGroteskFamily,
                             fontWeight = FontWeight.Bold,
-                            fontSize = if (isWide) 17.sp else 14.sp,
-                            lineHeight = if (isWide) 20.sp else 16.sp,
+                            fontSize = if (isWide) 16.sp else 13.sp,
+                            lineHeight = if (isWide) 19.sp else 15.sp,
                             color = Color.White,
                             textAlign = TextAlign.Center,
-                            maxLines = if (secondarySignTitle != null) 1 else 2,
+                            maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        if (secondarySignTitle != null) {
-                            Text(
-                                text = secondarySignTitle,
-                                fontFamily = SpaceGroteskFamily,
-                                fontWeight = FontWeight.Medium,
-                                fontSize = if (isWide) 13.sp else 11.sp,
-                                lineHeight = if (isWide) 16.sp else 13.sp,
-                                color = Color.White.copy(alpha = 0.90f),
-                                textAlign = TextAlign.Center,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
                     }
 
-                    // Downward white highway gantry lane arrows
+                    // Real forward-pointing Turkish KGM lane guidance arrows with crisp vertical lane dividers
                     Row(
-                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 4.dp),
+                            .padding(top = 5.dp),
                     ) {
-                        listOf(-1, 0, 1).forEach { lane ->
-                            val isActive = lane == state.nextLaneHint
-                            val arrowIcon = when (lane) {
-                                -1 -> Icons.Rounded.SouthWest
-                                1 -> Icons.Rounded.SouthEast
-                                else -> Icons.Rounded.ArrowDownward
+                        listOf(-1, 0, 1).forEachIndexed { idx, lane ->
+                            if (idx > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(1.dp)
+                                        .height(if (isWide) 24.dp else 20.dp)
+                                        .background(Color.White.copy(alpha = 0.45f)),
+                                )
                             }
+                            val isActive = lane == activeLane
+                            val arrowIcon = laneArrowIconFor(
+                                lane = lane,
+                                isActive = isActive,
+                                maneuverType = state.currentManeuverType,
+                                maneuverModifier = state.currentManeuverModifier,
+                            )
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(if (isWide) 30.dp else 25.dp)
-                                    .clip(RoundedCornerShape(6.dp))
+                                    .weight(1f)
+                                    .padding(horizontal = 3.dp)
+                                    .height(if (isWide) 32.dp else 28.dp)
+                                    .clip(RoundedCornerShape(7.dp))
                                     .background(
-                                        if (isActive) Color.White.copy(alpha = 0.22f) else Color.Transparent,
+                                        if (isActive) Color.White.copy(alpha = 0.28f) else Color.Transparent,
+                                    )
+                                    .then(
+                                        if (isActive) {
+                                            Modifier.border(
+                                                1.dp,
+                                                Color.White.copy(alpha = 0.85f),
+                                                RoundedCornerShape(7.dp),
+                                            )
+                                        } else {
+                                            Modifier
+                                        },
                                     ),
                             ) {
                                 Icon(
@@ -270,8 +317,27 @@ fun HighwayGantryBanner(
                     }
                 }
 
-                // Right dark-green ÇIKIŞ / SONRAKİ sub-panel
-                if (showExitPanel && nextUpcomingStep != null) {
+                // Right dark-green ÇIKIŞ / SONRAKİ / VARIŞ sub-panel
+                if (showExitPanel) {
+                    val rightLabel = when {
+                        nextUpcomingStep == null || isArriveNext -> "VARIŞ"
+                        isExitRamp -> "ÇIKIŞ"
+                        else -> "SONRAKİ"
+                    }
+                    val rightTitle = remember(nextUpcomingStep, dest.name) {
+                        cleanTurkishRoadLabel(
+                            nextUpcomingStep?.roadName
+                                ?.ifBlank { nextUpcomingStep.maneuverText }
+                                ?: dest.name
+                        )
+                    }
+                    val rightIcon = if (nextUpcomingStep != null) {
+                        exitArrowIcon(nextUpcomingStep)
+                    } else {
+                        Icons.Rounded.Flag
+                    }
+                    val rightDesc = nextUpcomingStep?.maneuverText ?: "Varış noktası"
+
                     Box(
                         modifier = Modifier
                             .width(1.5.dp)
@@ -297,7 +363,7 @@ fun HighwayGantryBanner(
                                 .padding(horizontal = 6.dp, vertical = 2.dp),
                         ) {
                             Text(
-                                text = if (exitIsRamp) "ÇIKIŞ" else "SONRAKİ",
+                                text = rightLabel,
                                 fontFamily = JetBrainsMonoFamily,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = if (isWide) 10.sp else 9.sp,
@@ -308,11 +374,11 @@ fun HighwayGantryBanner(
                         }
 
                         Text(
-                            text = nextUpcomingStep.roadName.ifBlank { nextUpcomingStep.maneuverText },
+                            text = rightTitle,
                             fontFamily = SpaceGroteskFamily,
                             fontWeight = FontWeight.Bold,
-                            fontSize = if (isWide) 14.sp else 11.sp,
-                            lineHeight = if (isWide) 16.sp else 13.sp,
+                            fontSize = if (isWide) 13.sp else 11.sp,
+                            lineHeight = if (isWide) 15.sp else 13.sp,
                             color = Color.White,
                             textAlign = TextAlign.Center,
                             maxLines = 2,
@@ -320,10 +386,10 @@ fun HighwayGantryBanner(
                         )
 
                         Icon(
-                            imageVector = exitArrowIcon(nextUpcomingStep),
-                            contentDescription = nextUpcomingStep.maneuverText,
-                            tint = Color.White.copy(alpha = 0.94f),
-                            modifier = Modifier.size(if (isWide) 26.dp else 22.dp),
+                            imageVector = rightIcon,
+                            contentDescription = rightDesc,
+                            tint = Color.White.copy(alpha = 0.95f),
+                            modifier = Modifier.size(if (isWide) 24.dp else 21.dp),
                         )
                     }
                 }
@@ -588,14 +654,92 @@ private fun CheckeredStrip(modifier: Modifier = Modifier) {
     }
 }
 
-private fun findUpcomingStepAfterCurrent(
+/**
+ * Returns the maneuver step AFTER the currently displayed turn (curIdx + 2),
+ * so the right-hand ÇIKIŞ/SONRAKİ panel never duplicates the left amber turn tile.
+ */
+private fun findUpcomingStepAfterNextTurn(
     steps: List<RouteStep>,
     progressMeters: Float,
 ): RouteStep? {
-    if (steps.isEmpty()) return null
-    val currentIndex = steps.indexOfFirst { progressMeters < it.endOffsetMeters }
-    val nextIdx = if (currentIndex >= 0) currentIndex + 1 else return null
-    return steps.getOrNull(nextIdx)
+    if (steps.size < 3) return null
+    val curIdx = steps.indexOfFirst { progressMeters >= it.startOffsetMeters && progressMeters <= it.endOffsetMeters }
+        .takeIf { it >= 0 } ?: if (progressMeters > steps.last().endOffsetMeters) steps.lastIndex else 0
+    return steps.getOrNull(curIdx + 2)
+}
+
+private fun resolveActiveLane(
+    type: String,
+    modifier: String,
+    fallbackLaneHint: Int,
+): Int = when {
+    type == "arrive" -> 0
+    modifier.contains("uturn") -> -1
+    modifier.contains("left") -> -1
+    modifier.contains("right") -> 1
+    type == "roundabout" || type == "rotary" -> 1
+    modifier.contains("straight") -> 0
+    else -> fallbackLaneHint.coerceIn(-1, 1)
+}
+
+private fun laneArrowIconFor(
+    lane: Int,
+    isActive: Boolean,
+    maneuverType: String,
+    maneuverModifier: String,
+): ImageVector {
+    if (isActive) {
+        return when {
+            maneuverType == "arrive" -> Icons.Rounded.Flag
+            maneuverType == "roundabout" || maneuverType == "rotary" -> Icons.Rounded.RoundaboutRight
+            maneuverModifier.contains("uturn") -> Icons.Rounded.UTurnLeft
+            maneuverModifier.contains("sharp right") -> Icons.Rounded.TurnSharpRight
+            maneuverModifier.contains("sharp left") -> Icons.Rounded.TurnSharpLeft
+            maneuverModifier.contains("slight right") -> Icons.Rounded.TurnSlightRight
+            maneuverModifier.contains("slight left") -> Icons.Rounded.TurnSlightLeft
+            maneuverModifier.contains("right") -> Icons.Rounded.TurnRight
+            maneuverModifier.contains("left") -> Icons.Rounded.TurnLeft
+            else -> Icons.Rounded.ArrowUpward
+        }
+    }
+    return when (lane) {
+        -1 -> Icons.Rounded.TurnLeft
+        1 -> Icons.Rounded.TurnRight
+        else -> Icons.Rounded.ArrowUpward
+    }
+}
+
+private fun turkishManeuverBadgeLabel(
+    type: String,
+    modifier: String,
+    fallbackText: String,
+): String = when {
+    type == "arrive" -> "HEDEFE ULAŞTINIZ"
+    type == "roundabout" || type == "rotary" -> "DÖNEL KAVŞAK"
+    modifier.contains("uturn") -> "U DÖNÜŞÜ YAPIN"
+    modifier.contains("sharp right") -> "KESKİN SAĞA DÖN"
+    modifier.contains("sharp left") -> "KESKİN SOLA DÖN"
+    modifier.contains("slight right") -> "HAFİF SAĞA YÖNEL"
+    modifier.contains("slight left") -> "HAFİF SOLA YÖNEL"
+    modifier.contains("right") -> "SAĞA DÖN"
+    modifier.contains("left") -> "SOLA DÖN"
+    type == "ramp" || type == "fork" -> "ÇIKIŞTAN AYRIL"
+    fallbackText.isNotBlank() -> fallbackText.uppercase(Locale.forLanguageTag("tr"))
+    else -> "DÜZ DEVAM ET"
+}
+
+private fun cleanTurkishRoadLabel(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isBlank()) return "Ana Yol"
+    return trimmed
+        .replace(Regex("\\bHighway\\b", RegexOption.IGNORE_CASE), "Otoyolu")
+        .replace(Regex("\\bExpressway\\b", RegexOption.IGNORE_CASE), "Otoyolu")
+        .replace(Regex("\\bAvenue\\b", RegexOption.IGNORE_CASE), "Bulvarı")
+        .replace(Regex("\\bStreet\\b", RegexOption.IGNORE_CASE), "Caddesi")
+        .replace(Regex("\\bRoad\\b", RegexOption.IGNORE_CASE), "Yolu")
+        .replace(Regex("\\bBridge\\b", RegexOption.IGNORE_CASE), "Köprüsü")
+        .replace(Regex("\\bExit\\b", RegexOption.IGNORE_CASE), "Çıkışı")
+        .replace(Regex("\\bMain Road\\b", RegexOption.IGNORE_CASE), "Ana Yol")
 }
 
 private fun gantryManeuverIcon(
@@ -613,6 +757,7 @@ private fun gantryManeuverIcon(
     modifier.contains("slight left") -> Icons.Rounded.TurnSlightLeft
     modifier.contains("right") -> Icons.Rounded.TurnRight
     modifier.contains("left") -> Icons.Rounded.TurnLeft
+    modifier.contains("straight") -> Icons.Rounded.ArrowUpward
     text.contains("Düz", ignoreCase = true) || text.contains("ilerle", ignoreCase = true) -> Icons.Rounded.ArrowUpward
     fallbackRight -> Icons.Rounded.TurnRight
     else -> Icons.Rounded.TurnLeft
@@ -620,8 +765,13 @@ private fun gantryManeuverIcon(
 
 private fun exitArrowIcon(step: RouteStep): ImageVector = when {
     step.maneuverType == "arrive" -> Icons.Rounded.Flag
-    step.maneuverModifier.contains("right") -> Icons.Rounded.NorthEast
-    step.maneuverModifier.contains("left") -> Icons.Rounded.NorthWest
-    step.isRightTurn -> Icons.Rounded.NorthEast
+    step.maneuverType == "roundabout" || step.maneuverType == "rotary" -> Icons.Rounded.RoundaboutRight
+    step.maneuverModifier.contains("uturn") -> Icons.Rounded.UTurnLeft
+    step.maneuverModifier.contains("sharp right") -> Icons.Rounded.TurnSharpRight
+    step.maneuverModifier.contains("sharp left") -> Icons.Rounded.TurnSharpLeft
+    step.maneuverModifier.contains("slight right") -> Icons.Rounded.TurnSlightRight
+    step.maneuverModifier.contains("slight left") -> Icons.Rounded.TurnSlightLeft
+    step.maneuverModifier.contains("right") -> Icons.Rounded.TurnRight
+    step.maneuverModifier.contains("left") -> Icons.Rounded.TurnLeft
     else -> Icons.Rounded.ArrowUpward
 }

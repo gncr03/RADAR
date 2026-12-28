@@ -58,8 +58,8 @@ import com.example.data.CockpitFixtures
 import com.example.model.AlertLevel
 import com.example.model.CockpitUiState
 import com.example.model.RadarType
+import com.example.service.OfflineTurkeyMapManager
 import com.example.ui.theme.CockpitTheme
-import org.osmdroid.config.Configuration
 import org.osmdroid.events.MapEventsReceiver
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.util.BoundingBox
@@ -68,7 +68,6 @@ import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.MapEventsOverlay
 import org.osmdroid.views.overlay.Marker
 import org.osmdroid.views.overlay.Polyline
-import java.io.File
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
@@ -128,20 +127,13 @@ fun TurkeyMapView(
         )
     }
 
-    // Persistent MapView with tuned disk/memory cache, hardware layer & 3-layer glowing route ribbon
+    // Persistent MapView backed by filesDir/offline_maps/tiles/cache.db (1.5 GB offline budget)
     val mapHolder = remember {
-        Configuration.getInstance().apply {
-            userAgentValue = "VeloDrive-TurkeyNav/1.0"
-            osmdroidTileCache = File(context.cacheDir, "osmdroid_tiles").apply { mkdirs() }
-            tileFileSystemCacheMaxBytes = 160L * 1024L * 1024L
-            tileFileSystemCacheTrimBytes = 120L * 1024L * 1024L
-            tileDownloadThreads = 6
-            tileFileSystemThreads = 6
-            cacheMapTileCount = 56
-            load(context, context.getSharedPreferences("osmdroid_velodrive", Context.MODE_PRIVATE))
-        }
+        OfflineTurkeyMapManager.configurePersistentStorage(context)
+        val initialOfflineOnly = state.settings.offlineMapMode || state.isDeviceOffline
         val mv = MapView(context).apply {
             setTileSource(TileSourceFactory.MAPNIK)
+            setUseDataConnection(!initialOfflineOnly)
             setLayerType(View.LAYER_TYPE_HARDWARE, null)
             setMultiTouchControls(!isSygic3DMode)
             isTilesScaledToDpi = true
@@ -218,6 +210,13 @@ fun TurkeyMapView(
     var lastAppliedRouteVersion by remember { mutableIntStateOf(-1) }
     var lastAppliedRadarVersion by remember { mutableIntStateOf(-1) }
     val cameraState = remember { SmoothCameraState() }
+
+    // Automatically toggle zero-network offline tile reading when offline mode is enabled or signal drops
+    val useOfflineOnly = state.settings.offlineMapMode || state.isDeviceOffline
+    LaunchedEffect(useOfflineOnly) {
+        mapHolder.mapView.setUseDataConnection(!useOfflineOnly)
+        mapHolder.mapView.invalidate()
+    }
 
     // Apply keyless OSM tile source, road-preserving contrast filter & bold GPS orange-yellow route ribbon
     LaunchedEffect(isDark) {
