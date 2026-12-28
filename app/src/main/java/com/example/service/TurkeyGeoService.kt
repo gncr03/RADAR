@@ -40,6 +40,13 @@ data class PolylineProjection(
     val snappedLon: Double = Double.NaN,
 )
 
+data class RoadSnapResult(
+    val lat: Double,
+    val lon: Double,
+    val roadName: String,
+    val distanceMeters: Float,
+)
+
 /**
  * Real Turkey geocoding (OpenStreetMap Nominatim, countrycodes=tr),
  * reverse geocoding for standby location display, Google-style live autocomplete,
@@ -221,6 +228,53 @@ object TurkeyGeoService {
                 isOnline = false,
             )
         }
+    }
+
+    /**
+     * Snaps a raw GPS coordinate onto the nearest real drivable road via OSRM
+     * so the vehicle arrow never drifts into buildings or off-road during free driving.
+     */
+    suspend fun snapToNearestRoad(
+        lat: Double,
+        lon: Double,
+    ): RoadSnapResult? = withContext(Dispatchers.IO) {
+        runCatching {
+            val urlStr = String.format(
+                Locale.US,
+                "https://router.project-osrm.org/nearest/v1/driving/%.6f,%.6f?number=1",
+                lon,
+                lat,
+            )
+            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", USER_AGENT)
+                setRequestProperty("Accept", "application/json")
+                connectTimeout = 2500
+                readTimeout = 3000
+            }
+            try {
+                if (conn.responseCode !in 200..299) return@runCatching null
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val json = JSONObject(body)
+                if (json.optString("code") != "Ok") return@runCatching null
+                val waypoints = json.optJSONArray("waypoints") ?: return@runCatching null
+                if (waypoints.length() == 0) return@runCatching null
+                val wp = waypoints.getJSONObject(0)
+                val loc = wp.optJSONArray("location") ?: return@runCatching null
+                val snappedLon = loc.optDouble(0, Double.NaN)
+                val snappedLat = loc.optDouble(1, Double.NaN)
+                if (snappedLat.isNaN() || snappedLon.isNaN()) return@runCatching null
+                val distM = wp.optDouble("distance", 999.0).toFloat()
+                RoadSnapResult(
+                    lat = snappedLat,
+                    lon = snappedLon,
+                    roadName = wp.optString("name").trim(),
+                    distanceMeters = distM,
+                )
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
     }
 
     /**

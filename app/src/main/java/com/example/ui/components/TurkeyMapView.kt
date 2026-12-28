@@ -60,10 +60,12 @@ import com.example.model.CockpitUiState
 import com.example.model.RadarType
 import com.example.ui.theme.CockpitTheme
 import org.osmdroid.config.Configuration
-import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+import org.osmdroid.events.MapEventsReceiver
+import org.osmdroid.tileprovider.tilesource.XYTileSource
 import org.osmdroid.util.BoundingBox
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
+import org.osmdroid.views.overlay.MapEventsOverlay
 import org.osmdroid.views.overlay.Marker
 import org.osmdroid.views.overlay.Polyline
 import java.io.File
@@ -80,13 +82,43 @@ private const val SYGIC_SCALE_FACTOR = 0.72f
 private const val SYGIC_TRANSLATION_Y_RATIO = 0.08f
 private const val PUCK_BOTTOM_PADDING_DP = 112f
 private const val PUCK_SIZE_DP = 82f
-private const val MAX_DEAD_RECKONING_SEC = 0.85
+private const val MAX_DEAD_RECKONING_SEC = 0.55
+
+private val CARTO_DARK_MATTER_SOURCE = XYTileSource(
+    "CartoDarkMatter",
+    0,
+    20,
+    256,
+    ".png",
+    arrayOf(
+        "https://a.basemaps.cartocdn.com/dark_all/",
+        "https://b.basemaps.cartocdn.com/dark_all/",
+        "https://c.basemaps.cartocdn.com/dark_all/",
+        "https://d.basemaps.cartocdn.com/dark_all/",
+    ),
+    "© OpenStreetMap © CARTO",
+)
+
+private val CARTO_VOYAGER_SOURCE = XYTileSource(
+    "CartoVoyager",
+    0,
+    20,
+    256,
+    ".png",
+    arrayOf(
+        "https://a.basemaps.cartocdn.com/rastertiles/voyager/",
+        "https://b.basemaps.cartocdn.com/rastertiles/voyager/",
+        "https://c.basemaps.cartocdn.com/rastertiles/voyager/",
+        "https://d.basemaps.cartocdn.com/rastertiles/voyager/",
+    ),
+    "© OpenStreetMap © CARTO",
+)
 
 /**
- * High-performance real Turkey OpenStreetMap view supporting:
- * 1. Sygic-style 3D tilted heading-up navigation (isSygic3DMode = true) with a 60fps
- *    frame-synced camera smoothing loop, shortest-angle heading interpolation, dead-reckoning,
- *    dynamic speed zoom, and exact forward look-ahead so the 3D arrow sits directly on the road.
+ * High-performance real Turkey OpenStreetMap/CARTO view supporting:
+ * 1. Sygic-style 3D tilted heading-up navigation (isSygic3DMode = true) with bold high-contrast
+ *    roads, a 60fps frame-synced camera smoothing loop, shortest-angle heading interpolation,
+ *    bounded dead-reckoning, dynamic speed zoom, and exact forward look-ahead alignment.
  * 2. Full interactive north-up Turkey map overview (isSygic3DMode = false).
  */
 @Composable
@@ -94,12 +126,14 @@ fun TurkeyMapView(
     state: CockpitUiState,
     isSygic3DMode: Boolean,
     modifier: Modifier = Modifier,
+    onMapTap: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current.density
     val palette = CockpitTheme.palette
     val isDark = palette.isDark
     val latestState by rememberUpdatedState(state)
+    val latestOnMapTap by rememberUpdatedState(onMapTap)
 
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     val latestViewportSize by rememberUpdatedState(viewportSize)
@@ -136,7 +170,7 @@ fun TurkeyMapView(
             load(context, context.getSharedPreferences("osmdroid_velodrive", Context.MODE_PRIVATE))
         }
         val mv = MapView(context).apply {
-            setTileSource(TileSourceFactory.MAPNIK)
+            setTileSource(if (isDark) CARTO_DARK_MATTER_SOURCE else CARTO_VOYAGER_SOURCE)
             setLayerType(View.LAYER_TYPE_HARDWARE, null)
             setMultiTouchControls(!isSygic3DMode)
             isTilesScaledToDpi = true
@@ -147,7 +181,7 @@ fun TurkeyMapView(
             maxZoomLevel = 19.5
             setScrollableAreaLimitDouble(BoundingBox(43.5, 46.5, 34.5, 24.0))
             if (isSygic3DMode) {
-                controller.setZoom(16.7)
+                controller.setZoom(16.9)
                 controller.setCenter(GeoPoint(state.currentLat, state.currentLon))
             } else {
                 controller.setZoom(6.4)
@@ -156,20 +190,32 @@ fun TurkeyMapView(
                 )
             }
         }
+        val tapOverlay = MapEventsOverlay(object : MapEventsReceiver {
+            override fun singleTapConfirmedHelper(p: GeoPoint?): Boolean {
+                val cb = latestOnMapTap
+                if (cb != null) {
+                    cb()
+                    return true
+                }
+                return false
+            }
+
+            override fun longPressHelper(p: GeoPoint?): Boolean = false
+        })
         val bloomPoly = Polyline(mv).apply {
-            outlinePaint.strokeWidth = 38f
+            outlinePaint.strokeWidth = 42f
             outlinePaint.strokeCap = Paint.Cap.ROUND
             outlinePaint.strokeJoin = Paint.Join.ROUND
             outlinePaint.isAntiAlias = true
         }
         val casingPoly = Polyline(mv).apply {
-            outlinePaint.strokeWidth = 22f
+            outlinePaint.strokeWidth = 24f
             outlinePaint.strokeCap = Paint.Cap.ROUND
             outlinePaint.strokeJoin = Paint.Join.ROUND
             outlinePaint.isAntiAlias = true
         }
         val routePoly = Polyline(mv).apply {
-            outlinePaint.strokeWidth = 11f
+            outlinePaint.strokeWidth = 12f
             outlinePaint.strokeCap = Paint.Cap.ROUND
             outlinePaint.strokeJoin = Paint.Join.ROUND
             outlinePaint.isAntiAlias = true
@@ -182,6 +228,7 @@ fun TurkeyMapView(
             setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
             icon = drawables.vehicleDot
         }
+        mv.overlays.add(tapOverlay)
         mv.overlays.add(bloomPoly)
         mv.overlays.add(casingPoly)
         mv.overlays.add(routePoly)
@@ -201,24 +248,28 @@ fun TurkeyMapView(
     var lastAppliedRadarVersion by remember { mutableIntStateOf(-1) }
     val cameraState = remember { SmoothCameraState() }
 
-    // Apply deep automotive obsidian night-mode filter & 3-layer luminous route ribbon colors
+    // Apply Sygic-style high-contrast tile source & bold glowing route ribbon colors
     LaunchedEffect(isDark) {
         val mv = mapHolder.mapView
+        val desiredSource = if (isDark) CARTO_DARK_MATTER_SOURCE else CARTO_VOYAGER_SOURCE
+        if (mv.tileProvider.tileSource.name() != desiredSource.name()) {
+            mv.setTileSource(desiredSource)
+        }
         mv.overlayManager.tilesOverlay.setColorFilter(
-            if (isDark) createAutomotiveDarkMapFilter() else null
+            if (isDark) createSygicNightRoadBoostFilter() else null
         )
         mapHolder.bloomLine.outlinePaint.color = if (isDark) {
-            AndroidColor.argb(80, 34, 211, 238)
+            AndroidColor.argb(95, 34, 211, 238)
         } else {
-            AndroidColor.argb(72, 14, 165, 233)
+            AndroidColor.argb(85, 2, 132, 199)
         }
         mapHolder.casingLine.outlinePaint.color = if (isDark) {
-            AndroidColor.argb(232, 6, 19, 38)
+            AndroidColor.argb(245, 7, 26, 52)
         } else {
-            AndroidColor.argb(210, 3, 105, 161)
+            AndroidColor.argb(230, 3, 105, 161)
         }
         mapHolder.mainLine.outlinePaint.color = if (isDark) {
-            AndroidColor.rgb(103, 242, 255)
+            AndroidColor.rgb(118, 245, 255)
         } else {
             AndroidColor.rgb(14, 165, 233)
         }
@@ -279,8 +330,8 @@ fun TurkeyMapView(
                     this.icon = icon
                 }
                 mapHolder.radarMarkers.add(marker)
-                // Insert under destination & vehicle markers (after bloom, casing, main polylines)
-                mv.overlays.add(3, marker)
+                // Insert under destination & vehicle markers (after tapOverlay, bloom, casing, main polylines)
+                mv.overlays.add(4, marker)
             }
             mv.invalidate()
         }
@@ -342,12 +393,12 @@ fun TurkeyMapView(
                         .coerceIn(0.0, MAX_DEAD_RECKONING_SEC)
                 }
 
-                // Gentle forward dead-reckoning between GPS fixes when driving
+                // Bounded forward dead-reckoning between GPS fixes when moving smoothly along road
                 var targetLat = s.currentLat
                 var targetLon = s.currentLon
                 val speedMs = s.currentSpeedKmh / 3.6
-                if (s.hasLocationFix && s.currentSpeedKmh >= 5f && ageSec > 0.01 && ageSec < MAX_DEAD_RECKONING_SEC) {
-                    val drMeters = (speedMs * ageSec * 0.85).coerceAtMost(24.0)
+                if (s.hasLocationFix && s.currentSpeedKmh >= 8f && ageSec > 0.01 && ageSec < MAX_DEAD_RECKONING_SEC) {
+                    val drMeters = (speedMs * ageSec * 0.72).coerceAtMost(14.0)
                     val hRad = Math.toRadians(s.headingDegrees.toDouble())
                     val dLat = (drMeters * cos(hRad)) / 111_320.0
                     val cosLat = cos(Math.toRadians(targetLat)).coerceAtLeast(0.2)
@@ -875,19 +926,19 @@ private fun createVehicleDotDrawable(context: Context, accentColor: Int): Bitmap
 }
 
 /**
- * Refined obsidian-blue-charcoal automotive night-mode color matrix: high contrast roads,
- * calm desaturated blocks/parks, and zero glare on car head units at night.
+ * Sygic-style road-boost filter for CartoDB Dark Matter tiles:
+ * Keeps land/blocks calm deep midnight-navy while dramatically lifting streets, boulevards,
+ * highways, and labels into bright, unmistakable blue-silver tones with zero glare.
  */
-private fun createAutomotiveDarkMapFilter(): ColorMatrixColorFilter {
-    val invert = ColorMatrix(
-        floatArrayOf(
-            -0.88f, 0f, 0f, 0f, 206f,
-            0f, -0.87f, 0f, 0f, 214f,
-            0f, 0f, -0.80f, 0f, 232f,
-            0f, 0f, 0f, 1f, 0f,
+private fun createSygicNightRoadBoostFilter(): ColorMatrixColorFilter {
+    return ColorMatrixColorFilter(
+        ColorMatrix(
+            floatArrayOf(
+                1.48f, 0f, 0f, 0f, -12f,
+                0f, 1.62f, 0f, 0f, -8f,
+                0f, 0f, 1.98f, 0f, 6f,
+                0f, 0f, 0f, 1f, 0f,
+            )
         )
     )
-    val desaturate = ColorMatrix().apply { setSaturation(0.22f) }
-    invert.postConcat(desaturate)
-    return ColorMatrixColorFilter(invert)
 }

@@ -14,6 +14,7 @@ import com.example.model.CockpitTab
 import com.example.model.CockpitUiState
 import com.example.model.GeocodedPlace
 import com.example.model.GpsStatus
+import com.example.model.LatLon
 import com.example.model.NavigationDestination
 import com.example.model.RadarPoint
 import com.example.model.RadarType
@@ -107,6 +108,15 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
     private var lastReverseGeoLat = Double.NaN
     private var lastReverseGeoLon = Double.NaN
     private var lastReverseGeoMs = 0L
+    private var lastSnapQueryLat = Double.NaN
+    private var lastSnapQueryLon = Double.NaN
+    private var lastSnapQueryMs = 0L
+    private var lastSnapDeltaLat = 0.0
+    private var lastSnapDeltaLon = 0.0
+    private var lastSnappedLat = Double.NaN
+    private var lastSnappedLon = Double.NaN
+    private var lastSnapRoadBearing: Float? = null
+    private var lastSnapValidMs = 0L
     private var lastRerouteMs = 0L
     private var didAutoCenterFirstFix = false
     private var didAutoCheckUpdates = false
@@ -114,6 +124,7 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
 
     private var autocompleteJob: Job? = null
     private var reverseGeoJob: Job? = null
+    private var roadSnapJob: Job? = null
     private var routeJob: Job? = null
     private var updateDownloadJob: Job? = null
     private var latestReleaseInfo: ReleaseInfo? = null
@@ -209,11 +220,11 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
                 lon = reading.longitude,
             )
             progressM = proj.progressMeters
-            // Automotive map-matching: snap displayed position onto the route ribbon when within 34m
-            if (proj.distanceFromRouteMeters <= 34f && !proj.snappedLat.isNaN() && !proj.snappedLon.isNaN()) {
+            // Strong automotive map-matching: keep vehicle arrow locked onto the active route ribbon
+            if (proj.distanceFromRouteMeters <= 50f && !proj.snappedLat.isNaN() && !proj.snappedLon.isNaN()) {
                 displayLat = proj.snappedLat
                 displayLon = proj.snappedLon
-                if (reading.speedKmh >= 6f) {
+                if (reading.speedKmh >= 4f) {
                     effectiveHeading = proj.segmentBearing
                 }
             }
@@ -269,6 +280,16 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
             remKm = ((safeTotal - progressM) / 1000f).coerceAtLeast(0.05f)
             val effectiveKmh = if (reading.speedKmh >= 12f) reading.speedKmh else 42f
             etaMin = ((remKm / effectiveKmh) * 60f).toInt().coerceAtLeast(1)
+        } else {
+            // Free-cruising: apply latest cached OSRM road-snap offset immediately so the arrow stays on the street
+            if (lastSnapValidMs > 0L && nowMs - lastSnapValidMs <= 12_000L) {
+                displayLat = reading.latitude + lastSnapDeltaLat
+                displayLon = reading.longitude + lastSnapDeltaLon
+                if (reading.speedKmh >= 6f && !reading.hasBearing) {
+                    lastSnapRoadBearing?.let { effectiveHeading = it }
+                }
+            }
+            maybeSnapToNearestRoad(reading.latitude, reading.longitude, reading.speedKmh, nowMs)
         }
 
         val recenterVer = if (!didAutoCenterFirstFix) {
@@ -329,6 +350,66 @@ class CockpitViewModel(application: Application) : AndroidViewModel(application)
             lastRerouteMs = nowMs
             showToast("Rota dışına çıkıldı, yeniden hesaplanıyor…")
             fetchAndApplyRoute(activeDest, announce = false, zoomToRoute = false)
+        }
+    }
+
+    private fun maybeSnapToNearestRoad(rawLat: Double, rawLon: Double, speedKmh: Float, nowMs: Long) {
+        val movedM = if (lastSnapQueryLat.isNaN() || lastSnapQueryLon.isNaN()) {
+            Double.MAX_VALUE
+        } else {
+            TurkeyGeoService.haversineKm(lastSnapQueryLat, lastSnapQueryLon, rawLat, rawLon) * 1000.0
+        }
+        val elapsedMs = nowMs - lastSnapQueryMs
+        val minIntervalMs = if (speedKmh >= 15f) 1100L else 2200L
+        val minMovedM = if (speedKmh >= 15f) 8.0 else 6.0
+        if (movedM < minMovedM && elapsedMs < minIntervalMs) return
+        if (roadSnapJob?.isActive == true && elapsedMs < 4500L) return
+
+        lastSnapQueryLat = rawLat
+        lastSnapQueryLon = rawLon
+        lastSnapQueryMs = nowMs
+
+        roadSnapJob?.cancel()
+        roadSnapJob = viewModelScope.launch {
+            val snapped = TurkeyGeoService.snapToNearestRoad(rawLat, rawLon) ?: return@launch
+            if (snapped.distanceMeters > 60f) {
+                // Likely genuinely off-road (large parking lot / ferry) — clear snap offset
+                lastSnapDeltaLat = 0.0
+                lastSnapDeltaLon = 0.0
+                lastSnapValidMs = 0L
+                return@launch
+            }
+            val newDeltaLat = snapped.lat - rawLat
+            val newDeltaLon = snapped.lon - rawLon
+            lastSnapDeltaLat = newDeltaLat
+            lastSnapDeltaLon = newDeltaLon
+            lastSnapValidMs = SystemClock.elapsedRealtime()
+
+            // Derive smooth road-aligned bearing when moving along the snapped street
+            if (!lastSnappedLat.isNaN() && !lastSnappedLon.isNaN()) {
+                val segM = TurkeyGeoService.haversineKm(lastSnappedLat, lastSnappedLon, snapped.lat, snapped.lon) * 1000.0
+                if (segM in 6.0..180.0 && speedKmh >= 6f) {
+                    lastSnapRoadBearing = TurkeyGeoService.bearingDegrees(
+                        LatLon(lastSnappedLat, lastSnappedLon),
+                        LatLon(snapped.lat, snapped.lon),
+                    )
+                }
+            }
+            lastSnappedLat = snapped.lat
+            lastSnappedLon = snapped.lon
+
+            _uiState.update { state ->
+                if (state.isNavigating) {
+                    state
+                } else {
+                    val updatedRoad = snapped.roadName.takeIf { it.isNotBlank() } ?: state.currentRoadName
+                    state.copy(
+                        currentLat = snapped.lat,
+                        currentLon = snapped.lon,
+                        currentRoadName = updatedRoad,
+                    )
+                }
+            }
         }
     }
 
