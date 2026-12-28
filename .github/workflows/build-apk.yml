@@ -32,9 +32,11 @@ jobs:
 
       - name: Ensure signing keystore matches across OTA updates
         id: keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          if [ -n "${{ secrets.DEBUG_KEYSTORE_BASE64 }}" ]; then
-            echo "${{ secrets.DEBUG_KEYSTORE_BASE64 }}" | tr -d '\r\n ' | base64 --decode > debug.keystore
+          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > debug.keystore
             echo "pinned=true" >> "$GITHUB_OUTPUT"
             echo "source=secret" >> "$GITHUB_OUTPUT"
           elif [ -f debug.keystore.base64 ]; then
@@ -62,18 +64,84 @@ jobs:
           echo "cert_sha256=${CERT_SHA256}" >> "$GITHUB_OUTPUT"
 
       - name: Ensure google-services.json for Firebase/Google Sign-In
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
-          if [ ! -f app/google-services.json ]; then
-            if [ -n "${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}" ]; then
-              echo "${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}" | tr -d '\r\n ' | base64 --decode > app/google-services.json
-              echo "google-services.json restored from GOOGLE_SERVICES_JSON_BASE64 secret"
-            elif [ -n "${{ secrets.GOOGLE_SERVICES_JSON }}" ]; then
-              printf '%s' "${{ secrets.GOOGLE_SERVICES_JSON }}" > app/google-services.json
-              echo "google-services.json restored from GOOGLE_SERVICES_JSON secret"
-            else
-              echo "::warning::app/google-services.json bulunamadi. APK derlenir ancak Telefondan Araca Google Girisi icin GOOGLE_SERVICES_JSON_BASE64 secret veya app/google-services.json dosyasi gereklidir."
-            fi
-          fi
+          python3 - <<'PY'
+          import base64, json, os, pathlib, sys
+
+          target = pathlib.Path("app/google-services.json")
+
+          def try_valid_json(text):
+              if not text:
+                  return None
+              cleaned = text.strip().lstrip("\ufeff")
+              if not cleaned:
+                  return None
+              try:
+                  json.loads(cleaned)
+                  return cleaned
+              except Exception:
+                  return None
+
+          # 1. Keep existing valid file committed in repo
+          if target.exists():
+              existing = try_valid_json(target.read_text(encoding="utf-8", errors="replace"))
+              if existing is not None:
+                  print("app/google-services.json mevcut ve gecerli JSON.")
+                  sys.exit(0)
+              else:
+                  print("::warning::Mevcut app/google-services.json gecersiz JSON, secret ile yenileniyor.")
+
+          # 2. Try GOOGLE_SERVICES_JSON_BASE64 (also accepts raw JSON if pasted directly)
+          b64_val = os.environ.get("GOOGLE_SERVICES_JSON_BASE64", "").strip()
+          if b64_val:
+              raw = try_valid_json(b64_val)
+              if raw is not None:
+                  target.write_text(raw, encoding="utf-8")
+                  print("app/google-services.json GOOGLE_SERVICES_JSON_BASE64 icindeki ham JSON'dan geri yuklendi.")
+                  sys.exit(0)
+              try:
+                  compact = "".join(b64_val.split())
+                  decoded = base64.b64decode(compact).decode("utf-8", errors="strict")
+                  valid = try_valid_json(decoded)
+                  if valid is not None:
+                      target.write_text(valid, encoding="utf-8")
+                      print("app/google-services.json GOOGLE_SERVICES_JSON_BASE64 secret'inden geri yuklendi.")
+                      sys.exit(0)
+                  print("::error::GOOGLE_SERVICES_JSON_BASE64 cozuldu ancak gecerli JSON degil.")
+              except Exception as exc:
+                  print(f"::error::GOOGLE_SERVICES_JSON_BASE64 base64 olarak cozulemedi: {type(exc).__name__}")
+
+          # 3. Try GOOGLE_SERVICES_JSON directly via env (preserves all quotes and newlines verbatim)
+          json_val = os.environ.get("GOOGLE_SERVICES_JSON", "").strip()
+          if json_val:
+              valid = try_valid_json(json_val)
+              if valid is not None:
+                  target.write_text(valid, encoding="utf-8")
+                  print("app/google-services.json GOOGLE_SERVICES_JSON secret'inden geri yuklendi.")
+                  sys.exit(0)
+              # Also accept base64 accidentally pasted into GOOGLE_SERVICES_JSON
+              try:
+                  compact = "".join(json_val.split())
+                  decoded = base64.b64decode(compact).decode("utf-8", errors="strict")
+                  valid_b64 = try_valid_json(decoded)
+                  if valid_b64 is not None:
+                      target.write_text(valid_b64, encoding="utf-8")
+                      print("app/google-services.json GOOGLE_SERVICES_JSON icindeki base64 verisinden geri yuklendi.")
+                      sys.exit(0)
+              except Exception:
+                  pass
+              print("::error::GOOGLE_SERVICES_JSON secret gecerli bir JSON degil! Lutfen app/google-services.json icerigini eksiksiz kopyalayin.")
+              sys.exit(1)
+
+          if target.exists():
+              print("::error::app/google-services.json bozuk JSON iceriyor ve gecerli secret bulunamadi.")
+              sys.exit(1)
+
+          print("::warning::app/google-services.json bulunamadi. APK derlenir ancak Telefondan Araca Google Girisi icin GOOGLE_SERVICES_JSON veya GOOGLE_SERVICES_JSON_BASE64 secret gereklidir.")
+          PY
 
       - name: Make gradlew executable
         run: |
